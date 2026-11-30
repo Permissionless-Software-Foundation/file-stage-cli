@@ -9,6 +9,8 @@ import sinon from 'sinon'
 // Local libraries
 import DownloadFile from '../../../src/commands/download-file.js'
 
+const CID = 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq'
+
 describe('#download-file', () => {
   let uut
   let sandbox
@@ -25,11 +27,7 @@ describe('#download-file', () => {
 
   describe('#validateFlags()', () => {
     it('should return true if all arguments are supplied.', () => {
-      const flags = {
-        cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq'
-      }
-
-      assert.equal(uut.validateFlags(flags), true, 'return true')
+      assert.equal(uut.validateFlags({ cid: CID }), true, 'return true')
     })
 
     it('should throw error if cid is not supplied.', () => {
@@ -52,10 +50,7 @@ describe('#download-file', () => {
       sandbox.stub(uut, 'getInfo').resolves({ filename: 'test-file.json' })
       sandbox.stub(uut, 'downloadFile').resolves(true)
 
-      const flags = {
-        cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq'
-      }
-      const result = await uut.run(flags)
+      const result = await uut.run({ cid: CID })
 
       assert.equal(result, true)
     })
@@ -63,10 +58,7 @@ describe('#download-file', () => {
     it('should handle an error', async () => {
       sandbox.stub(uut, 'getInfo').throws(new Error('test error'))
 
-      const flags = {
-        cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq'
-      }
-      const result = await uut.run(flags)
+      const result = await uut.run({ cid: CID })
 
       assert.equal(result, 0)
     })
@@ -79,28 +71,27 @@ describe('#download-file', () => {
   })
 
   describe('#getInfo()', () => {
-    it('should return file info', async () => {
+    it('should return pin metadata for the CID', async () => {
       sandbox.stub(uut.axios, 'get').resolves({
         data: {
-          fileMetadata: {
-            cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq',
-            filename: 'test-file.json'
-          }
+          cid: CID,
+          filename: 'test-file.json',
+          dataPinned: true
         }
       })
 
-      const flags = {
-        cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq'
-      }
-      const result = await uut.getInfo(flags)
+      const result = await uut.getInfo({ cid: CID })
 
       assert.property(result, 'cid')
       assert.property(result, 'filename')
+      assert.isTrue(
+        uut.axios.get.calledWith(`${uut.config.pinService}/ipfs/pin-status/${CID}`)
+      )
     })
 
     it('should throw error if CID not found', async () => {
       try {
-        sandbox.stub(uut.axios, 'get').resolves({ data: { fileMetadata: null } })
+        sandbox.stub(uut.axios, 'get').resolves({ data: {} })
 
         await uut.getInfo({ cid: 'test' })
 
@@ -110,17 +101,17 @@ describe('#download-file', () => {
       }
     })
 
-    it('should throw error if info has no cid', async () => {
+    it('should throw if the file has not been pinned yet', async () => {
       try {
         sandbox.stub(uut.axios, 'get').resolves({
-          data: { fileMetadata: { filename: 'test.json' } }
+          data: { cid: CID, filename: 'test.json', dataPinned: false }
         })
 
-        await uut.getInfo({ cid: 'test' })
+        await uut.getInfo({ cid: CID })
 
         assert.fail('Unexpected code path')
       } catch (err) {
-        assert.include(err.message, 'not found')
+        assert.include(err.message, 'has not been pinned yet')
       }
     })
 
@@ -160,6 +151,26 @@ describe('#download-file', () => {
       assert.equal(result, true)
       assert.equal(mockWritableStream.write.callCount, 2)
       assert.isTrue(mockWritableStream.end.calledOnce)
+    })
+
+    it('should download from the pin-service', async () => {
+      async function * mockStream () {
+        yield Buffer.from('chunk1')
+      }
+
+      const mockWritableStream = {
+        on: sandbox.stub(),
+        write: sandbox.stub(),
+        end: sandbox.stub()
+      }
+      sandbox.stub(uut.fs, 'createWriteStream').returns(mockWritableStream)
+      const axiosStub = sandbox.stub(uut.axios, 'get').resolves({ data: mockStream() })
+
+      await uut.downloadFile({ filename: 'test-file.json', flags: { cid: CID } })
+
+      assert.isTrue(
+        axiosStub.calledWith(`${uut.config.pinService}/ipfs/download/${CID}`)
+      )
     })
 
     it('should handle download error', async () => {
