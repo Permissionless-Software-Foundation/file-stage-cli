@@ -52,6 +52,14 @@ class PinStatus {
 
       const { data } = response
 
+      // The pin-service returns the pin model for the CID, or an empty body if
+      // the CID has never been claimed.
+      if (!data || !data.cid) {
+        throw new Error(
+          `No pin record found for CID ${flags.cid}. The Pin Claim may not have been submitted or processed yet.`
+        )
+      }
+
       const info = data
 
       // Add claimTime and expirationTime if claimTxDetails.time exists
