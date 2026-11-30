@@ -1,5 +1,9 @@
 /*
   Download a file pinned to the PSFFPP network, given its CID.
+
+  The file is read from the ipfs-file-pin-service instance configured in
+  config.pinService. The file must have a valid Pin Claim and must already be
+  pinned by that service.
 */
 
 // Global npm libraries
@@ -32,9 +36,6 @@ class DownloadFile {
       this.validateFlags(flags)
 
       const fileInfo = await this.getInfo(flags)
-      // Get the metadata from the file info.
-
-      // console.log(fileInfo)
 
       const { filename } = fileInfo
 
@@ -42,20 +43,17 @@ class DownloadFile {
 
       return true
     } catch (err) {
-      console.error('Error in file-download :', err)
+      console.error('Error in download-file :', err.message)
       return 0
     }
   }
 
-  // Download the file from the ipfs-bch-wallet-consumer IPFS node. It is
-  // connected to an instance of ipfs-file-pin-service, so it can retrieve
-  // the pinned file. It then transfers it to this app via a readable stream
-  // from an HTTP call.
+  // Download the file from the ipfs-file-pin-service IPFS node. It is
+  // connected to the pinned content, so it can serve the file over HTTP as a
+  // readable stream.
   async downloadFile (inObj = {}) {
     try {
       const { filename, flags } = inObj
-
-      // console.log('__dirname: ', __dirname)
 
       // Open the file for writing.
       const filePath = `${__dirname}../../files/${filename}`
@@ -63,8 +61,11 @@ class DownloadFile {
       writableStream.on('error', this.writeStreamError)
       writableStream.on('finish', this.writeStreamFinished)
 
-      // Get the readable stream for the file
-      const result = await this.axios.get(`${this.config.walletUrl}/ipfs/download/${flags.cid}`, { responseType: 'stream' })
+      // Get the readable stream for the file.
+      const result = await this.axios.get(
+        `${this.config.pinService}/ipfs/download/${flags.cid}`,
+        { responseType: 'stream' }
+      )
       const fileReadStream = result.data
 
       for await (const buf of fileReadStream) {
@@ -72,7 +73,9 @@ class DownloadFile {
       }
       writableStream.end()
 
-      console.log(`...download complete. File ${filename} saved to the files directory.`)
+      console.log(
+        `...download complete. File ${filename} saved to the files directory.`
+      )
 
       return true
     } catch (err) {
@@ -82,7 +85,9 @@ class DownloadFile {
   }
 
   writeStreamError (error) {
-    console.log(`An error occured while writing to the file. Error: ${error.message}`)
+    console.log(
+      `An error occured while writing to the file. Error: ${error.message}`
+    )
 
     return true
   }
@@ -93,32 +98,38 @@ class DownloadFile {
     return true
   }
 
-  // Get information about a file in IPFS.
-  async getInfo (flags) {
+  // Get the pin status (metadata) of a file from the pin-service.
+  async getInfo (flags = {}) {
     try {
-      const url = `${this.config.walletUrl}/ipfs/file-info/${flags.cid}`
+      const url = `${this.config.pinService}/ipfs/pin-status/${flags.cid}`
       console.log('url: ', url)
 
       const response = await this.axios.get(url)
-      // console.log('response: ', response)
 
       const { data } = response
 
-      const info = data.fileMetadata
-      // If the metadata is not found, throw an error.
-      if (!info || !info.cid) {
+      // The pin-service returns the pin model for the CID. It is empty if the
+      // CID has never been claimed.
+      if (!data || !data.cid) {
         throw new Error(`CID ${flags.cid} not found!`)
       }
-      return info
+
+      // Only files that have actually been pinned can be downloaded.
+      if (data.dataPinned === false) {
+        throw new Error(
+          `CID ${flags.cid} has not been pinned yet. Check pin-status and try again later.`
+        )
+      }
+
+      return data
     } catch (err) {
-      console.log('Error in getInfo()', err)
+      console.log('Error in getInfo()', err.message)
       throw err
     }
   }
 
   // Validate the command line flags.
   validateFlags (flags = {}) {
-    // Multiaddr is required.
     const cid = flags.cid
     if (!cid || cid === '') {
       throw new Error('You must specify a CID with the -c flag.')

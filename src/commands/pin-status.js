@@ -1,5 +1,10 @@
 /*
-  Get the pin-status of a CID
+  Get the pin status of a CID from the pin-service.
+
+  The status is the Pin Claim record held by the pin-service: whether the claim
+  is valid, whether the data is pinned, which payment txid paid for the pin
+  (field name 'proofOfBurnTxid' is retained for wire compatibility -- its value
+  is the BCH payment txid under PS010 v2), and when the claim was recorded.
 */
 
 // Global npm libraries
@@ -22,44 +27,40 @@ class PinStatus {
       this.validateFlags(flags)
 
       const fileInfo = await this.getInfo(flags)
-      // Get the metadata from the file info.
 
       console.log(fileInfo)
 
       // Check if the pin claim has expired
-      if (new Date(fileInfo.expirationTime) < new Date()) {
+      if (fileInfo.expirationTime && new Date(fileInfo.expirationTime) < new Date()) {
         console.log('⚠️  WARNING: The pin claim has expired!')
+        console.log('Renew the pin to keep the file pinned.')
       }
 
       return true
     } catch (err) {
-      console.error('Error in file-info :', err.message)
+      console.error('Error in pin-status :', err.message)
       return 0
     }
   }
 
-  // Get information about a file in IPFS.
-  async getInfo (flags) {
+  // Get the pin status of a CID from the pin-service.
+  async getInfo (flags = {}) {
     try {
-      const response = await this.axios.get(`${this.config.walletUrl}/ipfs/file-info/${flags.cid}`)
-      // console.log('response: ', response)
+      const response = await this.axios.get(
+        `${this.config.pinService}/ipfs/pin-status/${flags.cid}`
+      )
 
       const { data } = response
-
-      // if (!data.success) {
-      //   throw new Error(data.message)
-      // }
-
-      // const info = data.fileMetadata
-      // // If the metadata is not found, throw an error.
-      // if (!info || !info.cid) {
-      //   throw new Error(`CID ${flags.cid} not found!`)
-      // }
 
       const info = data
 
       // Add claimTime and expirationTime if claimTxDetails.time exists
-      if (info.claimTxDetails && info.claimTxDetails.time !== undefined && info.claimTxDetails.time !== null) {
+      if (
+        info &&
+        info.claimTxDetails &&
+        info.claimTxDetails.time !== undefined &&
+        info.claimTxDetails.time !== null
+      ) {
         // Convert Unix timestamp (seconds) to Date object (milliseconds)
         const claimDate = new Date(info.claimTxDetails.time * 1000)
         info.claimTime = claimDate.toISOString()
@@ -72,14 +73,13 @@ class PinStatus {
 
       return info
     } catch (err) {
-      console.log('Error in getInfo()', err)
+      console.log('Error in getInfo()', err.message)
       throw err
     }
   }
 
   // Validate the command line flags.
   validateFlags (flags = {}) {
-    // Multiaddr is required.
     const cid = flags.cid
     if (!cid || cid === '') {
       throw new Error('You must specify a CID with the -c flag.')
