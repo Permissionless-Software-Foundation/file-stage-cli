@@ -1,5 +1,9 @@
 /*
   Upload a file from the files/ directory to ipfs-file-stager (staging).
+
+  Staging makes the content (CID) available on an IPFS node so that the
+  pin-service can find it when the Pin Claim is processed. Staging is free; the
+  pin itself is paid for in BCH (see pin-quote / pin-claim-file).
 */
 
 // Global npm libraries
@@ -43,7 +47,7 @@ class IPFSFileUpload {
     }
   }
 
-  async fileUpload (flags) {
+  async fileUpload (flags = {}) {
     try {
       const filePath = `${__dirname}../../files/${flags.filename}`
 
@@ -59,7 +63,11 @@ class IPFSFileUpload {
         maxBodyLength: MAX_UPLOAD_BYTES
       }
       formData.append('file', this.fs.createReadStream(filePath), flags.filename)
-      const response = await this.axios.post(`${this.config.stageService}/ipfs/upload`, formData, axiosConfig)
+      const response = await this.axios.post(
+        `${this.config.stageService}/ipfs/upload`,
+        formData,
+        axiosConfig
+      )
       const { data } = response
 
       if (!data.success) {
@@ -68,7 +76,7 @@ class IPFSFileUpload {
 
       return data
     } catch (err) {
-      console.log('Error in fileUpload()', err)
+      console.log('Error in fileUpload()', err.message)
       throw err
     }
   }

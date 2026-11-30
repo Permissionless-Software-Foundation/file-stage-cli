@@ -1,7 +1,7 @@
 {
-  "name": "file-pin-cli",
-  "version": "1.0.0",
-  "description": "",
+  "name": "file-stage-cli",
+  "version": "2.0.0",
+  "description": "CLI for staging, pinning and downloading files on the PSFFPP network (PS010 v2, BCH payments only). Designed for AI agents.",
   "main": "file-stage.js",
   "type": "module",
   "scripts": {
@@ -13,9 +13,12 @@
   "license": "MIT",
   "dependencies": {
     "axios": "1.7.9",
+    "cli-table": "0.3.11",
     "commander": "12.1.0",
     "dotenv": "17.2.3",
-    "form-data": "4.0.1"
+    "form-data": "4.0.1",
+    "minimal-slp-wallet": "7.1.7",
+    "psffpp": "1.5.0"
   },
   "devDependencies": {
     "c8": "10.1.2",

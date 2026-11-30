@@ -1,5 +1,5 @@
 /*
-  Fetch a page of latest pins from ipfs-file-stager (GET /ipfs/pins/<page>).
+  Fetch a page of latest pins from the pin-service (GET /ipfs/pins/<page>).
 */
 
 // Global npm libraries
@@ -33,12 +33,12 @@ class PinLatest {
 
   async fetchPins (page) {
     try {
-      const url = `${this.config.stageService}/ipfs/pins/${page}`
+      const url = `${this.config.pinService}/ipfs/pins/${page}`
       const response = await this.axios.get(url)
 
       return response.data
     } catch (err) {
-      console.log('Error in fetchPins()', err)
+      console.log('Error in fetchPins()', err.message)
       throw err
     }
   }

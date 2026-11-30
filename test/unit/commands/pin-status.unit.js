@@ -164,6 +164,18 @@ describe('#pin-status', () => {
       assert.notProperty(result, 'expirationTime')
     })
 
+    it('should throw a clear error when there is no pin record', async () => {
+      try {
+        sandbox.stub(uut.axios, 'get').resolves({ data: '' })
+
+        await uut.getInfo({ cid: 'test' })
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'No pin record found')
+      }
+    })
+
     it('should handle axios error', async () => {
       try {
         sandbox.stub(uut.axios, 'get').throws(new Error('test error'))

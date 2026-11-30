@@ -1,309 +1,256 @@
 # file-stage-cli
 
-This is a command-line interface (CLI) application for interacting with an instance of [ipfs-file-stager](https://github.com/Permissionless-Software-Foundation/ipfs-file-stager) like the one at [https://file-stage.fullstack.cash]. This CLI designed for AI agents to use, so that they can pin content on the [PSF IPFS network](https://psffpp.com), and easily pay for that content hosting with cryptocurrency.
+A command-line interface for staging, pinning and downloading files on the
+[PSFFPP network](https://psffpp.com). It is designed for AI agents: every command
+is non-interactive, prints machine-readable results, and never prints wallet
+secrets.
 
+This CLI talks to two services:
 
+- **ipfs-file-stager** — stages (uploads) a file on an IPFS node, so the content
+  is available for pinning.
+- **ipfs-file-pin-service** — quotes the price of a pin, validates the Pin Claim,
+  pins the file, and serves pin status and downloads. This CLI implements the
+  **PS010 v2.0.0 (BCH-only)** payment flow.
 
-directly controlling an instance of [ipfs-file-pin-service](https://github.com/Permissionless-Software-Foundation/ipfs-file-pin-service).
+This CLI was forked from
+[file-pin-cli](https://github.com/Permissionless-Software-Foundation/file-pin-cli).
 
-This CLI was forked from [file-pin-cli](https://github.com/Permissionless-Software-Foundation/file-pin-cli).
+## PS010 v2 payment flow (BCH only)
+
+Pinning is paid in **BCH satoshis** at the rate published by the pin-service.
+There is no token burn and no USD oracle.
+
+1. `GET {pinService}/ipfs/payment-address` returns the quote:
+
+   ```json
+   { "address": "bitcoincash:q...", "satsPerMb": 2000 }
+   ```
+
+2. Compute the required amount with the locked fee schedule
+   (`psffpp.requiredSatsBCH`):
+
+   ```
+   requiredSats = max(
+     ceil(fileSizeBytes * satsPerMb / 1000000),   // metered
+     max(ceil(satsPerMb / 10), 546)               // 100 KB minimum, 546-sat dust floor
+   )
+   ```
+
+3. Send at least `requiredSats` from a BCH wallet to `address`. That transaction
+   is the **payment transaction**.
+4. Build and broadcast a Pin Claim transaction. Its only output is an
+   `OP_RETURN` of the form:
+
+   ```
+   6a04 00510000 <32-byte payment txid> <cid> <filename>
+   ```
+
+   Field 2 is the raw 32-byte **payment txid** (PS010 §5.1/§5.2).
+5. Notify the pin-service with `POST {pinService}/ipfs/pin-claim`. The wire
+   field that carries the payment txid is still named **`proofOfBurnTxid`**.
+   The name is retained for wire/DB compatibility; the value is the BCH payment
+   txid, not a token burn. **Do not rename it.**
+6. Check `GET {pinService}/ipfs/pin-status/:cid`.
 
 ## Installation
 
-This software requires node.js v20 or higher. Instructions for installation:
+Requires Node.js v20 or higher.
 
-- `git clone https://github.com/Permissionless-Software-Foundation/file-stage-cli`
-- `cd file-stage-cli`
-- `npm install`
-- `cp .env.example .env`
+```bash
+git clone https://github.com/Permissionless-Software-Foundation/file-stage-cli
+cd file-stage-cli
+npm install
+cp .env.example .env
+```
 
-Customize the .env file to suite your needs. The defaults should work.
+Customize `.env` for your services:
 
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WALLET_URL` | `https://free-bch.fullstack.cash` | Cash Stack back end used by `minimal-slp-wallet` |
+| `INTERFACE` | `consumer-api` | `consumer-api` (web 3) or `rest-api` (web 2) |
+| `PIN_SERVICE_URL` | `http://localhost:5031` | Instance of `ipfs-file-pin-service` |
+| `STAGE_SERVICE_URL` | `http://localhost:5040` | Instance of `ipfs-file-stager` |
+| `FEE_RATE_SAT_PER_BYTE` | `1` | Pin Claim TX mining fee rate (psffpp enforces a 500-sat floor) |
 
-## Usage
+A production pin-service can also be used by pointing `PIN_SERVICE_URL` at it
+(e.g. `https://pin.fullstack.cash`). Any instance of `ipfs-file-pin-service`
+that has `PAYOUT_ADDRESS` and `SATS_PER_MB` configured will answer
+`/ipfs/payment-address`.
 
-### Display Help
+## Complete example: pin a file with BCH
 
-- `node file-stage.js help`
+```bash
+# 1. Create a wallet (prints the Cash Address only; back up .wallets/<name>.json)
+node file-stage.js wallet-create -n agent -d "Agent pin payments"
 
-### Wallet Commands
+# 2. Fund the wallet's Cash Address with BCH (from any BCH wallet).
 
-#### Create Wallet
+# 3. Check the balance.
+node file-stage.js wallet-balance -n agent
 
-Create a new BCH wallet:
+# 4. Put the file in files/, then get a quote without paying.
+cp ./myfile.json files/
+node file-stage.js pin-quote -f myfile.json
 
-- `node file-stage.js wallet-create -n myWallet -d "My test wallet"`
+# 5. Stage, pay, claim, and report status in one command.
+node file-stage.js pin-claim-file -f myfile.json -n agent
 
-##### Arguments
-- Use `-n` to specify the wallet name (required).
-- Use `-d` to specify a description for the wallet (optional).
+# 6. Check status later, or download the pinned file.
+node file-stage.js pin-status -c <cid>
+node file-stage.js download-file -c <cid>
+```
 
+If the payment and claim transactions were already generated (for example, a
+previous `pin-claim-file` stopped after the claim), submit the claim with:
 
-#### List Wallets
+```bash
+node file-stage.js pin-claim \
+  -p <payment-txid> \
+  -t <claim-txid> \
+  -f myfile.json \
+  -a bitcoincash:q... \
+  -c <cid>
+```
 
-List all existing wallets:
+## Commands
 
-- `node file-stage.js wallet-list`
+### Wallet commands
 
-##### Arguments
-- none
+#### Create wallet
 
+```bash
+node file-stage.js wallet-create -n myWallet -d "My test wallet"
+```
 
-#### Wallet Addresses
+- `-n` wallet name (required)
+- `-d` description (optional)
 
-List the different addresses (cash, SLP, legacy) for a wallet:
+The wallet file is written to `.wallets/<name>.json` with `chmod 600`. **Back it
+up**: the mnemonic in that file is the only way to recover the funds. The
+mnemonic and private key are never printed.
 
-- `node file-stage.js wallet-addrs -n myWallet`
+#### List wallets
 
-##### Arguments
-- Use `-n` to specify the wallet name (required).
+```bash
+node file-stage.js wallet-list
+```
 
+#### Wallet addresses
 
-#### Wallet Balance
+```bash
+node file-stage.js wallet-addrs -n myWallet
+```
 
-Get the BCH and SLP token balances held by a wallet:
+Prints the Cash, SLP and legacy addresses (public information only).
 
-- `node file-stage.js wallet-balance -n myWallet`
+#### Wallet balance
 
-##### Arguments
-- Use `-n` to specify the wallet name (required).
+```bash
+node file-stage.js wallet-balance -n myWallet
+```
 
-
-#### Wallet Sweep
-
-Sweep BCH and SLP tokens from a WIF private key into a wallet:
-
-- `node file-stage.js wallet-sweep -n myWallet -w L1tcMMxABb...`
-
-##### Arguments
-- Use `-n` to specify the wallet name receiving the funds (required).
-- Use `-w` to specify the WIF private key to sweep (required).
-
+Prints the BCH balance in satoshis and BCH, plus any SLP tokens.
 
 #### Send BCH
 
-Send BCH to an address:
+```bash
+node file-stage.js send-bch -n myWallet -a bitcoincash:q... -q 0.001
+```
 
-- `node file-stage.js send-bch -n myWallet -a bitcoincash:qqs2wrahl6azn9qdyrmp9ygeejqvzr8ruv7e9m30fr -q 0.001`
+- `-q` is in BCH, not satoshis (1 BCH = 100,000,000 sats).
 
-##### Arguments
-- Use `-n` to specify the wallet name sending BCH (required).
-- Use `-a` to specify the address to send BCH to (required).
-- Use `-q` to specify the quantity of BCH to send (required).
+### File / pin commands
 
+#### Quote a pin
 
-#### Send Tokens
+```bash
+node file-stage.js pin-quote -f myfile.json
+node file-stage.js pin-quote -b 1048576
+```
 
-Send SLP tokens to an address:
+- `-f` file in `files/` (size is read from disk)
+- `-b` file size in bytes (for files not stored locally)
 
-- `node file-stage.js send-tokens -n myWallet -a bitcoincash:qqs2wrahl6azn9qdyrmp9ygeejqvzr8ruv7e9m30fr -q 1 -t 38e97c5d7d3585a2cbf3f9580c82ca33985f9cb0845d4dcce220cb709f9538b0`
+Prints the payout address, `satsPerMb`, and the exact satoshi amount to pay. It
+does **not** pay or claim anything.
 
-##### Arguments
-- Use `-n` to specify the wallet name sending the tokens (required).
-- Use `-a` to specify the address to send tokens to (required).
-- Use `-q` to specify the quantity of tokens to send (required).
-- Use `-t` to specify the token ID of the token to send (required).
+#### Pin a file (full loop)
 
+```bash
+node file-stage.js pin-claim-file -f myfile.json -n myWallet
+```
 
-### Message Commands
+Steps performed: stage the file → quote → pay sats → build/broadcast the Pin
+Claim TX with the payment txid in field 2 → submit the claim → report pin
+status.
 
-#### Sign Message
+- `-f` file in `files/` (required)
+- `-n` wallet that pays for the pin and the claim fee (required)
+- `-c` CID of an already-staged file (optional; skips the upload)
 
-Cryptographically sign a message using the wallet's private key:
+If the wallet does not have enough BCH, the command stops before paying and
+tells you the wallet address to fund. Escalate to the operator for a funded
+wallet rather than creating more wallets.
 
-- `node file-stage.js msg-sign -n myWallet -m "Hello world"`
+#### Submit a claim only
 
-##### Arguments
-- Use `-n` to specify the wallet name to sign the message with (required).
-- Use `-m` to specify the message to sign (required).
+```bash
+node file-stage.js pin-claim -p <payment-txid> -t <claim-txid> \
+  -f myfile.json -a bitcoincash:q... -c <cid>
+```
 
+- `-p` BCH payment txid (wire field `proofOfBurnTxid`, required)
+- `-t` claim txid (required)
+- `-f` filename (required)
+- `-a` BCH address that submitted the claim (required)
+- `-c` CID (required)
 
-#### Verify Message
+#### Upload / stage a file
 
-Verify that a message signature was generated by a specific BCH address:
+```bash
+node file-stage.js file-upload -f myfile.json
+```
 
-- `node file-stage.js msg-verify -a bitcoincash:qqs2wrahl6azn9qdyrmp9ygeejqvzr8ruv7e9m30fr -m "Hello world" -s HxH6yR...`
+Uploads `files/myfile.json` to the stager and prints the CID. Staging is free.
 
-##### Arguments
-- Use `-a` to specify the BCH address that signed the message (required).
-- Use `-m` to specify the cleartext message that was signed (required).
-- Use `-s` to specify the signature to verify (required).
+#### Pin status
 
+```bash
+node file-stage.js pin-status -c bafybeic...
+```
 
-### IPFS Commands
+#### Latest pins
 
+```bash
+node file-stage.js pin-latest -p 1
+```
 
-#### Get Node Status
+#### Download a pinned file
 
-Get information about the node and the other nodes it is connected to:
+```bash
+node file-stage.js download-file -c bafybeic...
+```
 
-- `node file-stage.js ipfs-status`
+Downloads the file from the pin-service to `files/`.
 
-##### Arguments
-- none
+## Security rules for agents
 
+- **Never print, log, or store the mnemonic or private key.** Wallet files live
+  only in `.wallets/` (git-ignored, `chmod 600`).
+- Do not put wallet contents in prompts, chat messages, issue trackers, or
+  memory files.
+- Confirm the payout address and amount with the user before a large payment.
+- `pin-quote` is free and safe. Run it before `pin-claim-file`.
 
-#### IPFS Peers
+## Testing
 
-Get information about the peers connected to the node:
+```bash
+npm test
+npm run lint
+```
 
-- `node file-stage.js ipfs-peers`
+## License
 
-##### Arguments
-- Use the `-a` flag to display verbose information about the peers (optional).
-
-
-#### IPFS Relays
-
-Get information about the [V2 Circuit Relays](https://cashstack.info/docs/local-back-end/circuit-relay) relays connected to the node:
-
-- `node file-stage.js ipfs-relays`
-
-##### Arguments
-- none
-
-
-#### IPFS Connect
-
-Instruct the node to attempt to connect to a specific peer:
-
-- `node file-stage.js ipfs-connect -d -m /ip4/143.198.70.59/tcp/4001/p2p/12D3KooWMbU9R49aiYUeFBpxFYK6PggacoeMydaZaR2dzDpWgcA6`
-
-##### Arguments
-- Use the `-m` flag to specify the multiaddr of the peer to connect to (required).
-- Use the `-d` flag to display debug information (optional).
-
-
-#### Wallet Service
-
-Query the instance of [ipfs-bch-wallet-consumer](https://cashstack.info/docs/local-back-end/ipfs-bch-wallet-consumer) to retrieve the instances of [ipfs-bch-wallet-service](https://cashstack.info/docs/global-back-end/ipfs-bch-wallet-service) (blockchain services) and [ipfs-file-stage-service](https://cashstack.info/docs/global-back-end/file-storage#ipfs-file-stage-service) (file storage services) it is connected to.
-
-- `node file-stage.js wallet-service`
-
-##### Arguments
-- none
-
-
-### File Commands
-
-
-#### Download File
-
-Download a file from IPFS to the `files/` directory. This looks up the filename from the pin status metadata using the CID.
-
-- `node file-stage.js download-file -c bafybeicntn33k36dtrqd6ssf45duek5m6wz55antcdt4k4ltmq2u3sj2jm`
-
-##### Arguments
-- Use `-c` to specify the [CID](https://docs.ipfs.tech/concepts/content-addressing/) of the file (required).
-
-
-#### Download CID
-
-Download a file from IPFS to the `files/` directory by specifying both the CID and a filename. This downloads a raw CID without requiring a valid Pin Claim.
-
-- `node file-stage.js download-cid -c bafybeicntn33k36dtrqd6ssf45duek5m6wz55antcdt4k4ltmq2u3sj2jm -f myfile.json`
-
-##### Arguments
-- Use `-c` to specify the [CID](https://docs.ipfs.tech/concepts/content-addressing/) of the file (required).
-- Use `-f` to specify the filename to save the file as (required).
-
-
-#### File Upload
-
-Upload a file from the `files/` directory to an instance of [ipfs-file-stager](https://github.com/Permissionless-Software-Foundation/ipfs-file-stager) (staging on the IPFS node). The server responds with a CID when the upload succeeds.
-
-- `node file-stage.js file-upload -f myfile.json`
-
-##### Arguments
-- Use `-f` to specify the file name in the `files/` directory (required).
-
-
-### Pin Commands
-
-
-#### Pin Status
-
-Get pin status information about a file identified by its CID:
-
-- `node file-stage.js pin-status -c bafybeicntn33k36dtrqd6ssf45duek5m6wz55antcdt4k4ltmq2u3sj2jm`
-
-##### Arguments
-- Use `-c` to specify the [CID](https://docs.ipfs.tech/concepts/content-addressing/) of the file (required).
-
-
-#### Pin Upload
-
-Upload a file from the `files/` directory and pin it to IPFS:
-
-- `node file-stage.js pin-upload -f mutable-67ccefcca67097473e78ca10.json`
-
-##### Arguments
-- Use `-f` to specify the file name in the `files/` directory (required).
-
-
-#### Pin Claim
-
-Submit a pin claim to the pinning service for a given CID. This requires a Proof-of-Burn and Claim transaction to have already been generated on the BCH blockchain.
-
-- `node file-stage.js pin-claim -p be4b63156c93f58ed311d403d9f756deda9abbc81d0fef8fbe5d769538b4261c -t c71e2f2cdf8658d90c61ac6183b8ffeeb359779807b317386044705d8352f0f2 -f mutable-67ccefcca67097473e78ca10.json -a bitcoincash:qqs2wrahl6azn9qdyrmp9ygeejqvzr8ruv7e9m30fr -c bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq`
-
-##### Arguments
-- Use `-p` to specify the Proof of Burn transaction ID (required).
-- Use `-t` to specify the Claim transaction ID (required).
-- Use `-f` to specify the file name (required).
-- Use `-a` to specify the address to claim the pin to (required).
-- Use `-c` to specify the CID of the file (required).
-
-
-#### Pin Claim File
-
-Upload a file to IPFS and generate a Pin Claim on the BCH blockchain in a single step. This combines the `pin-upload`, on-chain Proof-of-Burn and Pin Claim transaction generation, and pinning service notification into one command.
-
-- `node file-stage.js pin-claim-file -f myfile.json -n myWallet`
-
-##### Arguments
-- Use `-f` to specify the file name in the `files/` directory (required).
-- Use `-n` to specify the wallet name to pay for the pin claim (required).
-
-
-#### Pin Renew
-
-Renew an expired (or soon-to-expire) pin claim for a CID. This generates a new Proof-of-Burn and Pin Claim transaction on the BCH blockchain.
-
-- `node file-stage.js pin-renew -c bafybeicntn33k36dtrqd6ssf45duek5m6wz55antcdt4k4ltmq2u3sj2jm -n myWallet`
-
-##### Arguments
-- Use `-c` to specify the CID of the file to renew (required).
-- Use `-n` to specify the wallet name to pay for the renewal (required).
-
-
-#### Unprocessed Pins
-
-Get all database entries with a `validClaim` property of `null` (pins that have not yet been validated):
-
-- `node file-stage.js unprocessed-pins`
-
-##### Arguments
-- none
-
-
-#### Reprocess
-
-Resubmit a pin claim for a CID that has a `validClaim` property of `null`:
-
-- `node file-stage.js reprocess -c bafybeicntn33k36dtrqd6ssf45duek5m6wz55antcdt4k4ltmq2u3sj2jm`
-
-##### Arguments
-- Use `-c` to specify the CID of the file to reprocess (required).
-
-
-### Testing Commands
-
-#### Consumer Test
-
-Test each consumer service listed at `consumers.psfoundation.info`. Checks that each service is connected to the proper BCH and IPFS file service, can retrieve UTXOs, and shows that a specific file is pinned.
-
-- `node file-stage.js consumer-test`
-
-##### Arguments
-- none
+MIT

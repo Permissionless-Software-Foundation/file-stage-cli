@@ -55,7 +55,7 @@ describe('#pin-latest', () => {
       assert.deepEqual(result, { ok: true })
       assert.isTrue(
         uut.axios.get.calledWith(
-          `${uut.config.stageService}/ipfs/pins/2`
+          `${uut.config.pinService}/ipfs/pins/2`
         )
       )
     })

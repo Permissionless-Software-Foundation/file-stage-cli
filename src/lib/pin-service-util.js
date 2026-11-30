@@ -1,0 +1,158 @@
+/*
+  Utility functions for talking to an instance of ipfs-file-pin-service using
+  the PS010 v2.0.0 (BCH-only) payment flow.
+
+  Flow (PS010 §6):
+    1. GET  /ipfs/payment-address      -> { address, satsPerMb }
+    2. pay requiredSats in BCH sats to `address`
+    3. build+broadcast a Pin Claim TX with the payment txid in field 2
+    4. POST /ipfs/pin-claim            -> claim submitted for validation
+    5. GET  /ipfs/pin-status/:cid      -> pin status
+
+  WIRE COMPATIBILITY: the claim field that carries the BCH payment txid is
+  still named `proofOfBurnTxid`. It MUST NOT be renamed (PS010 §5.2). Its value
+  under v2 is the payment txid, not a token burn.
+*/
+
+// Global npm libraries
+import axios from 'axios'
+import PSFFPP from 'psffpp'
+
+// Local libraries
+import config from '../../config/index.js'
+
+// Bytes in a megabyte, per PS010 §3 (decimal MB, not MiB).
+const BYTES_PER_MB = 1000000
+
+class PinServiceUtil {
+  constructor () {
+    // Encapsulate dependencies
+    this.axios = axios
+    this.PSFFPP = PSFFPP
+    this.config = config
+
+    // Bind 'this' object to all subfunctions.
+    this.getPaymentAddress = this.getPaymentAddress.bind(this)
+    this.getQuote = this.getQuote.bind(this)
+    this.submitClaim = this.submitClaim.bind(this)
+    this.getPinStatus = this.getPinStatus.bind(this)
+  }
+
+  // Fetch the payout address and sats-per-MB rate from the pin-service.
+  // Fails closed: a missing address or rate means the client must not pay.
+  async getPaymentAddress () {
+    try {
+      const url = `${this.config.pinService}/ipfs/payment-address`
+      const response = await this.axios.get(url)
+      const { data } = response
+
+      const { address, satsPerMb } = data || {}
+
+      if (!address || typeof address !== 'string') {
+        throw new Error(
+          `The pin-service at ${url} did not return a payout address. Refusing to pay.`
+        )
+      }
+      if (
+        typeof satsPerMb !== 'number' ||
+        !Number.isFinite(satsPerMb) ||
+        satsPerMb <= 0
+      ) {
+        throw new Error(
+          `The pin-service at ${url} did not return a usable satsPerMb rate. Refusing to pay.`
+        )
+      }
+
+      return { address, satsPerMb }
+    } catch (err) {
+      console.error('Error in pin-service-util.js/getPaymentAddress():', err.message)
+      throw err
+    }
+  }
+
+  // Quote the cost of pinning a file of fileSizeBytes.
+  //
+  // The fee schedule (metered sats, locked 100 KB minimum charge, 546-sat dust
+  // floor) lives in the psffpp library so the client, stager and pin-service
+  // can not drift apart. PS010 §3 is a decimal MB.
+  async getQuote (inObj = {}) {
+    const { fileSizeBytes } = inObj
+
+    if (
+      typeof fileSizeBytes !== 'number' ||
+      !Number.isFinite(fileSizeBytes) ||
+      fileSizeBytes <= 0
+    ) {
+      throw new Error('fileSizeBytes must be a finite number > 0')
+    }
+
+    const { address, satsPerMb } = await this.getPaymentAddress()
+
+    const satsRequired = this.PSFFPP.requiredSatsBCH({ fileSizeBytes, satsPerMb })
+
+    return {
+      address,
+      satsPerMb,
+      fileSizeBytes,
+      fileSizeMegabytes: fileSizeBytes / BYTES_PER_MB,
+      satsRequired
+    }
+  }
+
+  // Submit a Pin Claim to the pin-service.
+  //
+  // `proofOfBurnTxid` is the BCH payment txid (field name retained, PS010
+  // §5.2). The pin-service validates the payment, binds the txid and pins the
+  // file.
+  async submitClaim (inObj = {}) {
+    try {
+      const { paymentTxid, cid, claimTxid, filename, address } = inObj
+
+      if (!paymentTxid) throw new Error('paymentTxid is required to submit a claim.')
+      if (!cid) throw new Error('cid is required to submit a claim.')
+      if (!claimTxid) throw new Error('claimTxid is required to submit a claim.')
+      if (!filename) throw new Error('filename is required to submit a claim.')
+      if (!address) throw new Error('address is required to submit a claim.')
+
+      const body = {
+        proofOfBurnTxid: paymentTxid,
+        cid,
+        claimTxid,
+        filename,
+        address
+      }
+
+      const url = `${this.config.pinService}/ipfs/pin-claim`
+      const response = await this.axios.post(url, body)
+      const { data } = response
+
+      if (!data || !data.success) {
+        throw new Error(
+          (data && data.message) || 'The pin-service rejected the Pin Claim.'
+        )
+      }
+
+      return data
+    } catch (err) {
+      console.error('Error in pin-service-util.js/submitClaim():', err.message)
+      throw err
+    }
+  }
+
+  // Get the pin status of a CID from the pin-service.
+  async getPinStatus (cid) {
+    try {
+      if (!cid) throw new Error('cid is required to get pin status.')
+
+      const url = `${this.config.pinService}/ipfs/pin-status/${cid}`
+      const response = await this.axios.get(url)
+
+      return response.data
+    } catch (err) {
+      console.error('Error in pin-service-util.js/getPinStatus():', err.message)
+      throw err
+    }
+  }
+}
+
+export default PinServiceUtil
