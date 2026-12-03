@@ -55,18 +55,24 @@ describe('#download-file', () => {
       assert.equal(result, true)
     })
 
-    it('should handle an error', async () => {
+    it('should throw on error so the CLI can exit non-zero', async () => {
       sandbox.stub(uut, 'getInfo').throws(new Error('test error'))
 
-      const result = await uut.run({ cid: CID })
-
-      assert.equal(result, 0)
+      try {
+        await uut.run({ cid: CID })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'test error')
+      }
     })
 
-    it('should return 0 if validation fails', async () => {
-      const result = await uut.run({})
-
-      assert.equal(result, 0)
+    it('should throw if validation fails', async () => {
+      try {
+        await uut.run({})
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'CID with the -c flag')
+      }
     })
   })
 
@@ -115,14 +121,15 @@ describe('#download-file', () => {
       }
     })
 
-    it('should handle axios error', async () => {
+    it('should report the cause and PIN_SERVICE_URL on a request error', async () => {
       try {
         sandbox.stub(uut.axios, 'get').throws(new Error('test error'))
         await uut.getInfo({ cid: 'test' })
 
         assert.fail('Unexpected code path')
       } catch (err) {
-        assert.equal(err.message, 'test error')
+        assert.include(err.message, 'test error')
+        assert.include(err.message, 'PIN_SERVICE_URL')
       }
     })
   })
@@ -191,7 +198,8 @@ describe('#download-file', () => {
 
         assert.fail('Unexpected code path')
       } catch (err) {
-        assert.equal(err.message, 'download error')
+        assert.include(err.message, 'download error')
+        assert.include(err.message, 'PIN_SERVICE_URL')
       }
     })
   })

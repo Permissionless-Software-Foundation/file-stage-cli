@@ -108,12 +108,19 @@ describe('#wallet-create', () => {
       assert.notInclude(printed, MNEMONIC)
       assert.notInclude(printed, PRIVATE_KEY)
       assert.include(printed, 'back up the wallet file')
+
+      // The printed path is repo-relative, not the raw src/lib/../../ path.
+      assert.include(printed, './.wallets/test-wallet-create.json')
+      assert.notInclude(printed, 'src/lib/../..')
     })
 
-    it('should return 0 on error', async () => {
-      const result = await uut.run({})
-
-      assert.equal(result, 0)
+    it('should throw on error', async () => {
+      try {
+        await uut.run({})
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'wallet name with the -n flag')
+      }
     })
   })
 })

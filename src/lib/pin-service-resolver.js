@@ -25,6 +25,7 @@ import axios from 'axios'
 
 // Local libraries
 import config from '../../config/index.js'
+import { PUBLIC_PIN_SERVICE_URL } from './request-error.js'
 
 const FILE_PIN_PROTOCOL = 'ipfs-file-pin-service'
 const DISCOVERY_TIMEOUT_MS = 8000
@@ -116,7 +117,9 @@ class PinServiceResolver {
 
     const id = selectedProvider ? ` (${selectedProvider})` : ''
     throw this.requiredError(
-      `The ipfs-file-pin-service provider${id} known to ${gateway} does not advertise a public REST URL (WEB2_API is unset).`
+      `The ipfs-file-pin-service provider${id} known to ${gateway} does not advertise a public REST URL (WEB2_API is unset). ` +
+      'Discovery can only return a URL a provider advertises; otherwise set PIN_SERVICE_URL explicitly, ' +
+      `for example to the consumer gateway URL ${PUBLIC_PIN_SERVICE_URL}.`
     )
   }
 
@@ -164,7 +167,8 @@ class PinServiceResolver {
   requiredError (reason) {
     return new Error(
       `${reason} PIN_SERVICE_URL is required when discovery fails. ` +
-      `Set it to the URL of an ipfs-file-pin-service (the current default is ${this.config.pinService}).`
+      `Set it to the URL of an ipfs-file-pin-service (the current default is ${this.config.pinService}; ` +
+      `the public pin-service is ${PUBLIC_PIN_SERVICE_URL}).`
     )
   }
 

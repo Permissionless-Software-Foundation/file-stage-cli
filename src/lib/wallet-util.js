@@ -9,6 +9,7 @@
 // Global npm libraries
 import { promises as fs } from 'fs'
 import { readFile } from 'fs/promises'
+import path from 'path'
 import BchWallet from 'minimal-slp-wallet'
 import PSFFPP from 'psffpp'
 
@@ -20,7 +21,9 @@ import config from '../../config/index.js'
 import * as url from 'url'
 const __dirname = url.fileURLToPath(new URL('.', import.meta.url))
 
-const WALLETS_DIR = `${__dirname}../../.wallets`
+// Absolute path of the .wallets/ directory, with the `src/lib/../../` noise
+// resolved away.
+const WALLETS_DIR = path.resolve(__dirname, '../../.wallets')
 
 class WalletUtil {
   constructor () {
@@ -36,6 +39,7 @@ class WalletUtil {
     this.saveWallet = this.saveWallet.bind(this)
     this.loadWallet = this.loadWallet.bind(this)
     this.walletPath = this.walletPath.bind(this)
+    this.walletDisplayPath = this.walletDisplayPath.bind(this)
     this.instanceWallet = this.instanceWallet.bind(this)
     this.instancePsffpp = this.instancePsffpp.bind(this)
   }
@@ -51,6 +55,17 @@ class WalletUtil {
     }
 
     return `${this.walletsDir}/${walletName}.json`
+  }
+
+  // Human-readable path of a wallet file, relative to the repository root, so
+  // that CLI output reads `./.wallets/<name>.json` instead of an absolute path
+  // containing `src/lib/../../`.
+  walletDisplayPath (walletName) {
+    if (!walletName || typeof walletName !== 'string') {
+      throw new Error('walletName is required.')
+    }
+
+    return `./.wallets/${walletName}.json`
   }
 
   // Save wallet data to a JSON file. The file is created with owner-only
@@ -86,25 +101,20 @@ class WalletUtil {
   // bchWallet.initialize() command after calling this function, to retrieve
   // the UTXOs held by the wallet.
   async instanceWallet (walletName) {
-    try {
-      const walletData = await this.loadWallet(walletName)
+    const walletData = await this.loadWallet(walletName)
 
-      // Use info from the config file on how to initialize the wallet lib.
-      const advancedConfig = {
-        restURL: this.config.walletUrl,
-        interface: this.config.interface,
-        hdPath: walletData.hdPath
-      }
-
-      const bchWallet = new this.BchWallet(walletData.mnemonic, advancedConfig)
-
-      await bchWallet.walletInfoPromise
-
-      return bchWallet
-    } catch (err) {
-      console.error('Error in wallet-util.js/instanceWallet()')
-      throw err
+    // Use info from the config file on how to initialize the wallet lib.
+    const advancedConfig = {
+      restURL: this.config.walletUrl,
+      interface: this.config.interface,
+      hdPath: walletData.hdPath
     }
+
+    const bchWallet = new this.BchWallet(walletData.mnemonic, advancedConfig)
+
+    await bchWallet.walletInfoPromise
+
+    return bchWallet
   }
 
   // Instantiate the psffpp library (PS010 Pin Claim builder) with an instance

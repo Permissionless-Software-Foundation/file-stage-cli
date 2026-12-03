@@ -5,85 +5,160 @@
   is valid, whether the data is pinned, which payment txid paid for the pin
   (field name 'proofOfBurnTxid' is retained for wire compatibility -- its value
   is the BCH payment txid under PS010 v2), and when the claim was recorded.
+
+  The pin-service returns its database record, which also contains internal
+  fields (`__v`, `downloadTries`, `nextRetryAt`, `endpoint`). Those are not
+  useful to a caller, so this command prints only the public fields. Pass
+  `--json` for machine-readable output.
 */
 
 // Global npm libraries
 import axios from 'axios'
 import config from '../../config/index.js'
 
+// Local libraries
+import {
+  describeRequestError,
+  PUBLIC_PIN_SERVICE_URL
+} from '../lib/request-error.js'
+
+// Fields worth reporting to the user. Anything else is pin-service internals.
+const PUBLIC_FIELDS = [
+  'cid',
+  'filename',
+  'dataPinned',
+  'proofOfBurnTxid',
+  'claimTxid',
+  'size',
+  'sha256'
+]
+
 class PinStatus {
   constructor () {
     // Encapsulate Dependencies
     this.axios = axios
     this.config = config
+    this.publicFields = PUBLIC_FIELDS
 
     this.run = this.run.bind(this)
     this.getInfo = this.getInfo.bind(this)
+    this.cleanRecord = this.cleanRecord.bind(this)
+    this.printHuman = this.printHuman.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
+    this.requestError = this.requestError.bind(this)
   }
 
   async run (flags = {}) {
-    try {
-      this.validateFlags(flags)
+    this.validateFlags(flags)
 
-      const fileInfo = await this.getInfo(flags)
+    const fileInfo = await this.getInfo(flags)
+    const record = this.cleanRecord(fileInfo)
 
-      console.log(fileInfo)
-
-      // Check if the pin claim has expired
-      if (fileInfo.expirationTime && new Date(fileInfo.expirationTime) < new Date()) {
-        console.log('⚠️  WARNING: The pin claim has expired!')
-        console.log('Renew the pin to keep the file pinned.')
-      }
-
+    if (flags.json) {
+      // Machine-readable output: JSON only, nothing else on stdout.
+      console.log(JSON.stringify(record, null, 2))
       return true
-    } catch (err) {
-      console.error('Error in pin-status :', err.message)
-      return 0
     }
+
+    this.printHuman(record, fileInfo)
+
+    // Check if the pin claim has expired
+    if (fileInfo.expirationTime && new Date(fileInfo.expirationTime) < new Date()) {
+      console.log('⚠️  WARNING: The pin claim has expired!')
+      console.log('Renew the pin to keep the file pinned.')
+    }
+
+    return true
+  }
+
+  // Build a clean, public record from the pin-service response. Only fields
+  // that are present are included.
+  cleanRecord (fileInfo = {}) {
+    const record = {}
+
+    for (const field of this.publicFields) {
+      const value = fileInfo[field]
+      if (value !== undefined && value !== null) record[field] = value
+    }
+
+    return record
+  }
+
+  // Print the pin status in a human-friendly form, without Mongo internals.
+  printHuman (record = {}, fileInfo = {}) {
+    console.log(`\nPin status for ${record.cid || fileInfo.cid}:`)
+    if (record.filename) console.log(`  Filename:     ${record.filename}`)
+    if (record.dataPinned !== undefined) {
+      console.log(`  Pinned:       ${record.dataPinned ? 'yes' : 'no'}`)
+    }
+    if (record.size !== undefined) console.log(`  Size:         ${record.size} bytes`)
+    if (record.proofOfBurnTxid) {
+      console.log(`  Payment txid: ${record.proofOfBurnTxid}`)
+    }
+    if (record.claimTxid) console.log(`  Claim txid:   ${record.claimTxid}`)
+    if (record.sha256) console.log(`  SHA256:       ${record.sha256}`)
+    if (fileInfo.claimTime) console.log(`  Claimed at:   ${fileInfo.claimTime}`)
+    if (fileInfo.expirationTime) {
+      console.log(`  Expires:      ${fileInfo.expirationTime}`)
+    }
+
+    return true
   }
 
   // Get the pin status of a CID from the pin-service.
   async getInfo (flags = {}) {
+    const url = `${this.config.pinService}/ipfs/pin-status/${flags.cid}`
+
+    let response
     try {
-      const response = await this.axios.get(
-        `${this.config.pinService}/ipfs/pin-status/${flags.cid}`
-      )
-
-      const { data } = response
-
-      // The pin-service returns the pin model for the CID, or an empty body if
-      // the CID has never been claimed.
-      if (!data || !data.cid) {
-        throw new Error(
-          `No pin record found for CID ${flags.cid}. The Pin Claim may not have been submitted or processed yet.`
-        )
-      }
-
-      const info = data
-
-      // Add claimTime and expirationTime if claimTxDetails.time exists
-      if (
-        info &&
-        info.claimTxDetails &&
-        info.claimTxDetails.time !== undefined &&
-        info.claimTxDetails.time !== null
-      ) {
-        // Convert Unix timestamp (seconds) to Date object (milliseconds)
-        const claimDate = new Date(info.claimTxDetails.time * 1000)
-        info.claimTime = claimDate.toISOString()
-
-        // Calculate expiration time (one year later)
-        const expirationDate = new Date(claimDate)
-        expirationDate.setFullYear(expirationDate.getFullYear() + 1)
-        info.expirationTime = expirationDate.toISOString()
-      }
-
-      return info
+      response = await this.axios.get(url)
     } catch (err) {
-      console.log('Error in getInfo()', err.message)
-      throw err
+      throw this.requestError(url, err)
     }
+
+    const { data } = response
+
+    // The pin-service returns the pin model for the CID, or an empty body if
+    // the CID has never been claimed.
+    if (!data || !data.cid) {
+      throw new Error(
+        `No pin record found for CID ${flags.cid}. The Pin Claim may not have been submitted or processed yet.`
+      )
+    }
+
+    const info = data
+
+    // Add claimTime and expirationTime if claimTxDetails.time exists
+    if (
+      info &&
+      info.claimTxDetails &&
+      info.claimTxDetails.time !== undefined &&
+      info.claimTxDetails.time !== null
+    ) {
+      // Convert Unix timestamp (seconds) to Date object (milliseconds)
+      const claimDate = new Date(info.claimTxDetails.time * 1000)
+      info.claimTime = claimDate.toISOString()
+
+      // Calculate expiration time (one year later)
+      const expirationDate = new Date(claimDate)
+      expirationDate.setFullYear(expirationDate.getFullYear() + 1)
+      info.expirationTime = expirationDate.toISOString()
+    }
+
+    return info
+  }
+
+  // Turn a failed request into an error that names the cause, PIN_SERVICE_URL,
+  // its current value and the public pin-service.
+  requestError (url, err) {
+    return describeRequestError({
+      url,
+      err,
+      serviceName: 'ipfs-file-pin-service',
+      envVar: 'PIN_SERVICE_URL',
+      currentUrl: this.config.pinService,
+      publicUrl: PUBLIC_PIN_SERVICE_URL
+    })
   }
 
   // Validate the command line flags.

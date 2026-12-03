@@ -80,20 +80,84 @@ describe('#pin-status', () => {
       )
     })
 
-    it('should handle an error', async () => {
-      sandbox.stub(uut, 'getInfo').throws(new Error('test error'))
-      const flags = {
-        cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq'
-      }
-      const result = await uut.run(flags)
+    it('should throw on error so the CLI can exit non-zero', async () => {
+      sandbox.stub(uut, 'getInfo').rejects(new Error('test error'))
 
-      assert.equal(result, 0)
+      try {
+        await uut.run({ cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'test error')
+      }
     })
 
-    it('should return 0 if validation fails', async () => {
-      const result = await uut.run({})
+    it('should throw if validation fails', async () => {
+      try {
+        await uut.run({})
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'CID with the -c flag')
+      }
+    })
 
-      assert.equal(result, 0)
+    it('should print clean JSON with --json and no database internals', async () => {
+      const logStub = sandbox.stub(console, 'log')
+      sandbox.stub(uut, 'getInfo').resolves({
+        cid: 'bafybeic',
+        filename: 'test.json',
+        dataPinned: true,
+        proofOfBurnTxid: 'payment-txid',
+        claimTxid: 'claim-txid',
+        size: 1234,
+        sha256: 'abc123',
+        __v: 0,
+        downloadTries: 2,
+        nextRetryAt: '2026-01-01T00:00:00.000Z',
+        endpoint: 'http://example.com'
+      })
+
+      const result = await uut.run({ cid: 'bafybeic', json: true })
+
+      assert.equal(result, true)
+      const printed = logStub.args.map((args) => args.join(' ')).join('\n')
+      const parsed = JSON.parse(printed)
+
+      assert.deepEqual(parsed, {
+        cid: 'bafybeic',
+        filename: 'test.json',
+        dataPinned: true,
+        proofOfBurnTxid: 'payment-txid',
+        claimTxid: 'claim-txid',
+        size: 1234,
+        sha256: 'abc123'
+      })
+      assert.notInclude(printed, '__v')
+      assert.notInclude(printed, 'downloadTries')
+      assert.notInclude(printed, 'nextRetryAt')
+      assert.notInclude(printed, 'endpoint')
+    })
+
+    it('should not print database internals in the human output', async () => {
+      const logStub = sandbox.stub(console, 'log')
+      sandbox.stub(uut, 'getInfo').resolves({
+        cid: 'bafybeic',
+        filename: 'test.json',
+        dataPinned: true,
+        __v: 0,
+        downloadTries: 2,
+        nextRetryAt: '2026-01-01T00:00:00.000Z',
+        endpoint: 'http://example.com'
+      })
+
+      const result = await uut.run({ cid: 'bafybeic' })
+
+      assert.equal(result, true)
+      const printed = logStub.args.map((args) => args.join(' ')).join('\n')
+      assert.include(printed, 'Pin status for bafybeic')
+      assert.notInclude(printed, '__v')
+      assert.notInclude(printed, 'downloadTries')
+      assert.notInclude(printed, 'nextRetryAt')
+      assert.notInclude(printed, 'endpoint')
     })
   })
 
@@ -176,14 +240,15 @@ describe('#pin-status', () => {
       }
     })
 
-    it('should handle axios error', async () => {
+    it('should report the cause and PIN_SERVICE_URL on a request error', async () => {
       try {
         sandbox.stub(uut.axios, 'get').throws(new Error('test error'))
         await uut.getInfo({ cid: 'test' })
 
         assert.fail('Unexpected code path')
       } catch (err) {
-        assert.equal(err.message, 'test error')
+        assert.include(err.message, 'test error')
+        assert.include(err.message, 'PIN_SERVICE_URL')
       }
     })
   })

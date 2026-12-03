@@ -79,18 +79,36 @@ describe('#pin-quote', () => {
       assert.equal(result.address, PAYOUT_ADDRESS)
     })
 
-    it('should return 0 if validation fails', async () => {
-      const result = await uut.run({})
-
-      assert.equal(result, 0)
+    it('should throw if validation fails', async () => {
+      try {
+        await uut.run({})
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'must specify a file')
+      }
     })
 
-    it('should return 0 if the quote fails', async () => {
-      sandbox.stub(uut, 'getQuote').throws(new Error('service down'))
+    it('should throw if the quote fails', async () => {
+      sandbox.stub(uut, 'getQuote').rejects(new Error('service down'))
 
-      const result = await uut.run({ bytes: '10' })
+      try {
+        await uut.run({ bytes: '10' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'service down')
+      }
+    })
 
-      assert.equal(result, 0)
+    it('should name the files/ directory when -f points at a missing file', async () => {
+      sandbox.stub(uut.fs, 'statSync').throws(new Error('ENOENT'))
+
+      try {
+        await uut.run({ filename: 'missing.json' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'files/ directory')
+        assert.include(err.message, 'missing.json')
+      }
     })
   })
 })

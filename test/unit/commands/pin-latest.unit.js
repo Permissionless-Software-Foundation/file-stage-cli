@@ -32,17 +32,24 @@ describe('#pin-latest', () => {
       assert.equal(result, true)
     })
 
-    it('should handle an error', async () => {
-      sandbox.stub(uut, 'fetchPins').throws(new Error('test error'))
-      const result = await uut.run({ page: '1' })
+    it('should throw on error so the CLI can exit non-zero', async () => {
+      sandbox.stub(uut, 'fetchPins').rejects(new Error('test error'))
 
-      assert.equal(result, 0)
+      try {
+        await uut.run({ page: '1' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'test error')
+      }
     })
 
-    it('should return 0 if validation fails', async () => {
-      const result = await uut.run({ page: '0' })
-
-      assert.equal(result, 0)
+    it('should throw if validation fails', async () => {
+      try {
+        await uut.run({ page: '0' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'positive integer')
+      }
     })
   })
 
@@ -60,7 +67,7 @@ describe('#pin-latest', () => {
       )
     })
 
-    it('should propagate axios errors', async () => {
+    it('should propagate axios errors with the cause and PIN_SERVICE_URL', async () => {
       try {
         sandbox.stub(uut.axios, 'get').throws(new Error('network'))
 
@@ -68,7 +75,8 @@ describe('#pin-latest', () => {
 
         assert.fail('Unexpected code path')
       } catch (err) {
-        assert.equal(err.message, 'network')
+        assert.include(err.message, 'network')
+        assert.include(err.message, 'PIN_SERVICE_URL')
       }
     })
   })

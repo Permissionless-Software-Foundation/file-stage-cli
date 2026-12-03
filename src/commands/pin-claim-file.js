@@ -5,7 +5,8 @@
   Steps:
     1. Upload the file from files/ to ipfs-file-stager (unless a CID is given).
     2. GET /ipfs/payment-address  -> { address, satsPerMb }.
-    3. Compute requiredSats (metered, 100 KB minimum, 546-sat dust floor).
+    3. Compute requiredSats = max(metered, max(ceil(satsPerMb / 10), 546)),
+       where metered = ceil(fileSizeBytes * satsPerMb / 1000000).
     4. Send that many sats from the wallet to the payout address.
     5. Build+broadcast the Pin Claim TX with the payment txid in OP_RETURN
        field 2 (the wire field is still called `proofOfBurnTxid`).
@@ -54,96 +55,94 @@ class PinClaimFile {
   }
 
   async run (flags = {}) {
-    try {
-      this.validateFlags(flags)
+    this.validateFlags(flags)
 
-      const result = await this.pinClaimFile(flags)
-
-      return result
-    } catch (err) {
-      console.error('Error in pin-claim-file:', err.message)
-      return 0
-    }
+    // Errors propagate to file-stage.js, which prints them once and sets a
+    // non-zero exit code.
+    return this.pinClaimFile(flags)
   }
 
   // Execute the full pay-then-claim flow. Returns a summary object.
   async pinClaimFile (flags = {}) {
-    try {
-      const filename = flags.filename
+    const filename = flags.filename
 
-      // 0. Find the file and its size. The size drives the quote.
-      const fileSizeBytes = this.getFileSizeBytes(filename)
-      console.log(`File:  ${filename}`)
-      console.log(`Size:  ${fileSizeBytes} bytes`)
+    // 0. Find the file and its size. The size drives the quote.
+    const fileSizeBytes = this.getFileSizeBytes(filename)
+    console.log(`File:  ${filename}`)
+    console.log(`Size:  ${fileSizeBytes} bytes`)
 
-      // 1. Stage the file (skip if the caller already has a CID).
-      let cid = flags.cid
-      if (!cid) {
-        cid = await this.stageFile(filename)
-      }
-      console.log(`CID:   ${cid}`)
+    // 1. Stage the file (skip if the caller already has a CID).
+    let cid = flags.cid
+    if (!cid) {
+      cid = await this.stageFile(filename)
+    }
+    console.log(`CID:   ${cid}`)
 
-      // Initialize the wallet. It pays for the pin and the claim TX fee.
-      const wallet = await this.walletUtil.instanceWallet(flags.name)
-      await wallet.initialize()
+    // Initialize the wallet. It pays for the pin and the claim TX fee.
+    const wallet = await this.walletUtil.instanceWallet(flags.name)
+    await wallet.initialize()
 
-      // 2-3. Get the quote (payout address, satsPerMb, required sats).
-      const quote = await this.pinServiceUtil.getQuote({ fileSizeBytes })
-      console.log(`\nQuote: ${quote.satsRequired} sats to ${quote.address}`)
-      console.log(`       (${quote.satsPerMb} sats/MB)`)
+    // 2-3. Get the quote (payout address, satsPerMb, required sats).
+    const quote = await this.pinServiceUtil.getQuote({ fileSizeBytes })
+    console.log(`\nQuote: ${quote.satsRequired} sats to ${quote.address}`)
+    console.log(`       (${quote.satsPerMb} sats/MB)`)
 
-      // 4. Pay the pin-service.
-      const paymentTxid = await this.payForPin({
-        wallet,
-        address: quote.address,
-        satsRequired: quote.satsRequired
-      })
-      console.log(`Payment txid: ${paymentTxid}`)
+    // 4. Pay the pin-service.
+    const paymentTxid = await this.payForPin({
+      wallet,
+      address: quote.address,
+      satsRequired: quote.satsRequired
+    })
+    console.log(`Payment txid: ${paymentTxid}`)
 
-      // 5. Build and broadcast the Pin Claim, with the payment txid in field 2.
-      const claimTxid = await this.createClaimTx({
-        wallet,
-        cid,
-        filename,
-        paymentTxid
-      })
-      console.log(`Claim txid:   ${claimTxid}`)
+    // 5. Build and broadcast the Pin Claim, with the payment txid in field 2.
+    const claimTxid = await this.createClaimTx({
+      wallet,
+      cid,
+      filename,
+      paymentTxid
+    })
+    console.log(`Claim txid:   ${claimTxid}`)
 
-      // 6. Submit the claim to the pin-service.
-      const claimResult = await this.pinServiceUtil.submitClaim({
-        paymentTxid,
-        cid,
-        claimTxid,
-        filename,
-        address: wallet.walletInfo.cashAddress
-      })
-      console.log(`Claim submitted: ${JSON.stringify(claimResult)}`)
+    // 6. Submit the claim to the pin-service.
+    const claimResult = await this.pinServiceUtil.submitClaim({
+      paymentTxid,
+      cid,
+      claimTxid,
+      filename,
+      address: wallet.walletInfo.cashAddress
+    })
+    console.log(`Claim submitted: ${JSON.stringify(claimResult)}`)
 
-      // 7. Wait for validation/pinning, then report status.
-      await this.sleep(this.statusWaitMs)
-      const pinStatus = await this.reportStatus(cid)
+    // 7. Wait for validation/pinning, then report status.
+    await this.sleep(this.statusWaitMs)
+    const pinStatus = await this.reportStatus(cid)
 
-      return {
-        cid,
-        filename,
-        fileSizeBytes,
-        paymentTxid,
-        claimTxid,
-        satsPaid: quote.satsRequired,
-        payoutAddress: quote.address,
-        claimResult,
-        pinStatus
-      }
-    } catch (err) {
-      console.error('Error in pinClaimFile()')
-      throw err
+    return {
+      cid,
+      filename,
+      fileSizeBytes,
+      paymentTxid,
+      claimTxid,
+      satsPaid: quote.satsRequired,
+      payoutAddress: quote.address,
+      claimResult,
+      pinStatus
     }
   }
 
   // Size of a file in files/, in bytes.
   getFileSizeBytes (filename) {
     const filePath = `${__dirname}../../files/${filename}`
-    const stats = this.fs.statSync(filePath)
+
+    let stats
+    try {
+      stats = this.fs.statSync(filePath)
+    } catch (err) {
+      throw new Error(
+        `Could not find ${filename} in the files/ directory. Check the -f flag.`
+      )
+    }
 
     if (!stats.size || stats.size <= 0) {
       throw new Error(`File ${filename} is empty. Refusing to pin an empty file.`)

@@ -23,24 +23,19 @@ class SendBch {
   }
 
   async run (flags = {}) {
-    try {
-      this.validateFlags(flags)
+    this.validateFlags(flags)
 
-      // Initialize the wallet.
-      this.bchWallet = await this.walletUtil.instanceWallet(flags.name)
+    // Initialize the wallet.
+    this.bchWallet = await this.walletUtil.instanceWallet(flags.name)
 
-      // Send the BCH
-      const txid = await this.sendBch(flags)
+    // Send the BCH
+    const txid = await this.sendBch(flags)
 
-      console.log(`TXID: ${txid}`)
-      console.log('\nView this transaction on a block explorer:')
-      console.log(`https://bch.loping.net/tx/${txid}`)
+    console.log(`TXID: ${txid}`)
+    console.log('\nView this transaction on a block explorer:')
+    console.log(`https://bch.loping.net/tx/${txid}`)
 
-      return txid
-    } catch (err) {
-      console.error('Error in send-bch: ', err.message)
-      return 0
-    }
+    return txid
   }
 
   validateFlags (flags = {}) {
@@ -73,35 +68,30 @@ class SendBch {
   // Give an instance of a wallet, an address, and a quantity, send the BCH.
   // Returns a TXID from a broadcasted transaction.
   async sendBch (flags = {}) {
-    try {
-      // Update the wallet UTXOs.
-      await this.bchWallet.initialize()
+    // Update the wallet UTXOs.
+    await this.bchWallet.initialize()
 
-      const amountSat = Math.round(Number(flags.qty) * this.satsPerBch)
+    const amountSat = Math.round(Number(flags.qty) * this.satsPerBch)
 
-      const walletBalance = await this.bchWallet.getBalance()
-      const balanceSat = Math.round(Number(walletBalance) * this.satsPerBch)
+    const walletBalance = await this.bchWallet.getBalance()
+    const balanceSat = Math.round(Number(walletBalance) * this.satsPerBch)
 
-      if (balanceSat < amountSat) {
-        throw new Error(
-          `Insufficient funds. You are trying to send ${amountSat} sats, but the wallet only has ${balanceSat} sats (${walletBalance} BCH).`
-        )
-      }
-
-      const receivers = [
-        {
-          address: flags.addr,
-          amountSat
-        }
-      ]
-
-      const txid = await this.bchWallet.send(receivers)
-
-      return txid
-    } catch (err) {
-      console.error('Error in sendBCH()')
-      throw err
+    if (balanceSat < amountSat) {
+      throw new Error(
+        `Insufficient funds. You are trying to send ${amountSat} sats, but the wallet only has ${balanceSat} sats (${walletBalance} BCH).`
+      )
     }
+
+    const receivers = [
+      {
+        address: flags.addr,
+        amountSat
+      }
+    ]
+
+    const txid = await this.bchWallet.send(receivers)
+
+    return txid
   }
 }
 

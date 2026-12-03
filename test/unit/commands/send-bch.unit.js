@@ -114,18 +114,24 @@ describe('#send-bch', () => {
       assert.equal(result, TXID)
     })
 
-    it('should return 0 on validation failure', async () => {
-      const result = await uut.run({})
-
-      assert.equal(result, 0)
+    it('should throw on validation failure', async () => {
+      try {
+        await uut.run({})
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'wallet name with the -n flag')
+      }
     })
 
-    it('should return 0 on a send error', async () => {
+    it('should throw on a send error', async () => {
       sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(fakeWallet({ balance: 0 }))
 
-      const result = await uut.run({ name: 'w', addr: ADDRESS, qty: '0.001' })
-
-      assert.equal(result, 0)
+      try {
+        await uut.run({ name: 'w', addr: ADDRESS, qty: '0.001' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'Insufficient funds')
+      }
     })
   })
 })
