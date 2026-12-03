@@ -50,6 +50,10 @@ class PinClaimFile {
     this.payForPin = this.payForPin.bind(this)
     this.createClaimTx = this.createClaimTx.bind(this)
     this.reportStatus = this.reportStatus.bind(this)
+    this.findExistingClaim = this.findExistingClaim.bind(this)
+    this.hasValidClaim = this.hasValidClaim.bind(this)
+    this.claimRecorded = this.claimRecorded.bind(this)
+    this.getStatusAfterSubmitError = this.getStatusAfterSubmitError.bind(this)
     this.sleep = this.sleep.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
   }
@@ -57,8 +61,8 @@ class PinClaimFile {
   async run (flags = {}) {
     this.validateFlags(flags)
 
-    // Errors propagate to file-stage.js, which prints them once and sets a
-    // non-zero exit code.
+    // Errors (including a claim that could not be verified server-side)
+    // propagate to file-stage.js, which prints them once and exits non-zero.
     return this.pinClaimFile(flags)
   }
 
@@ -77,6 +81,29 @@ class PinClaimFile {
       cid = await this.stageFile(filename)
     }
     console.log(`CID:   ${cid}`)
+
+    // Idempotency guard (before any payment): a retry after an interrupted
+    // submit must not pay for the same pin twice. If the pin-service already
+    // has a valid claim for this CID, report success and stop.
+    const existingClaim = await this.findExistingClaim(cid)
+    if (existingClaim) {
+      console.log('\nCID already has a valid pin claim — nothing was paid.')
+      console.log(`  Payment txid: ${existingClaim.proofOfBurnTxid || 'unknown'}`)
+      console.log(`  Claim txid:   ${existingClaim.claimTxid || 'unknown'}`)
+      console.log(`  Verify with:  node file-stage.js pin-status -c ${cid}`)
+
+      // Idempotent success: the retry is harmless, no sats were spent.
+      return {
+        cid,
+        filename,
+        fileSizeBytes,
+        alreadyPinned: true,
+        paymentTxid: existingClaim.proofOfBurnTxid || null,
+        claimTxid: existingClaim.claimTxid || null,
+        satsPaid: 0,
+        pinStatus: existingClaim
+      }
+    }
 
     // Initialize the wallet. It pays for the pin and the claim TX fee.
     const wallet = await this.walletUtil.instanceWallet(flags.name)
@@ -105,14 +132,53 @@ class PinClaimFile {
     console.log(`Claim txid:   ${claimTxid}`)
 
     // 6. Submit the claim to the pin-service.
-    const claimResult = await this.pinServiceUtil.submitClaim({
-      paymentTxid,
-      cid,
-      claimTxid,
-      filename,
-      address: wallet.walletInfo.cashAddress
-    })
-    console.log(`Claim submitted: ${JSON.stringify(claimResult)}`)
+    //
+    // The POST can fail after the pin-service has already recorded a valid
+    // claim (observed as 'socket hang up' after the payment and claim TXs
+    // broadcast). Retrying in that state would double-pay, so verify with
+    // the service before reporting failure.
+    let claimResult
+    try {
+      claimResult = await this.pinServiceUtil.submitClaim({
+        paymentTxid,
+        cid,
+        claimTxid,
+        filename,
+        address: wallet.walletInfo.cashAddress
+      })
+      console.log(`Claim submitted: ${JSON.stringify(claimResult)}`)
+    } catch (err) {
+      const recoveredStatus = await this.getStatusAfterSubmitError(cid)
+
+      // Only treat the error as harmless when the service confirms the claim
+      // was recorded. Otherwise the original error is a real failure.
+      if (!this.claimRecorded(recoveredStatus)) {
+        throw err
+      }
+
+      console.log('\nclaim processed server-side (response error ignored); verify with pin-status')
+      console.log(`  Original error: ${err.message}`)
+      console.log(`  Payment txid:   ${recoveredStatus.proofOfBurnTxid || paymentTxid}`)
+      console.log(`  Claim txid:     ${recoveredStatus.claimTxid || claimTxid}`)
+      console.log(`  Verify with:    node file-stage.js pin-status -c ${cid}`)
+
+      // Idempotent success: report the claim record the service already has.
+      return {
+        cid,
+        filename,
+        fileSizeBytes,
+        paymentTxid: recoveredStatus.proofOfBurnTxid || paymentTxid,
+        claimTxid: recoveredStatus.claimTxid || claimTxid,
+        satsPaid: quote.satsRequired,
+        payoutAddress: quote.address,
+        claimResult: {
+          success: true,
+          recovered: true,
+          message: 'Claim processed server-side despite the response error.'
+        },
+        pinStatus: recoveredStatus
+      }
+    }
 
     // 7. Wait for validation/pinning, then report status.
     await this.sleep(this.statusWaitMs)
@@ -233,6 +299,50 @@ class PinClaimFile {
     console.log(`  Download: ${this.pinServiceUtil.config.pinService}/ipfs/download/${cid}`)
 
     return status
+  }
+
+  // Return the pin record when the CID already has a valid claim, else null.
+  //
+  // A status read failure must not block a legitimate new pin: the pin-service
+  // returns an error for CIDs with no record yet, which is the normal case.
+  async findExistingClaim (cid) {
+    let status
+    try {
+      status = await this.pinServiceUtil.getPinStatus(cid)
+    } catch (err) {
+      // No record yet is the normal case for a new pin (the pin-service
+      // answers 404). A real connectivity problem will surface at getQuote().
+      return null
+    }
+
+    return this.hasValidClaim(status) ? status : null
+  }
+
+  // A claim already exists if the pin-service says it is valid, or if the
+  // record carries a claim/payment txid from an earlier attempt.
+  hasValidClaim (status) {
+    if (!status || typeof status !== 'object') return false
+    if (status.validClaim === true) return true
+    return Boolean(status.claimTxid || status.proofOfBurnTxid)
+  }
+
+  // A claim is recorded server-side once it is valid, or once the record binds
+  // both the payment txid and the claim txid.
+  claimRecorded (status) {
+    if (!status || typeof status !== 'object') return false
+    if (status.validClaim === true) return true
+    return Boolean(status.claimTxid && status.proofOfBurnTxid)
+  }
+
+  // Read the pin status after a submit error. Returns null when the status can
+  // not be read, so the caller rethrows the original submit error.
+  async getStatusAfterSubmitError (cid) {
+    try {
+      return await this.pinServiceUtil.getPinStatus(cid)
+    } catch (err) {
+      console.log(`Could not verify the claim after the submit error (${err.message}).`)
+      return null
+    }
   }
 
   sleep (ms) {

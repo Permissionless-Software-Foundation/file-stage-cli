@@ -174,6 +174,9 @@ class PinServiceUtil {
   async getPinStatus (cid) {
     if (!cid) throw new Error('cid is required to get pin status.')
 
+    // Callers decide whether a missing record (404) is an error. This class
+    // does not log; it throws a named error and the command wrapper prints it
+    // once, so a normal pre-payment idempotency check is not noisy.
     const url = `${this.config.pinService}/ipfs/pin-status/${cid}`
 
     try {
