@@ -82,7 +82,9 @@ describe('#file-upload', () => {
 
         assert.fail('Unexpected code path')
       } catch (error) {
-        assert.equal(error.message, 'test error')
+        assert.include(error.message, 'Could not reach the ipfs-file-stager')
+        assert.include(error.message, 'test error')
+        assert.include(error.message, 'STAGE_SERVICE_URL')
       }
     })
 

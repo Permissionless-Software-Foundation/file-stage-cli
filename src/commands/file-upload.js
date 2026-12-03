@@ -63,15 +63,26 @@ class IPFSFileUpload {
         maxBodyLength: MAX_UPLOAD_BYTES
       }
       formData.append('file', this.fs.createReadStream(filePath), flags.filename)
-      const response = await this.axios.post(
-        `${this.config.stageService}/ipfs/upload`,
-        formData,
-        axiosConfig
-      )
+
+      let response
+      try {
+        response = await this.axios.post(
+          `${this.config.stageService}/ipfs/upload`,
+          formData,
+          axiosConfig
+        )
+      } catch (err) {
+        throw new Error(
+          `Could not reach the ipfs-file-stager at ${this.config.stageService} to stage the file: ${err.message}. ` +
+          'Check STAGE_SERVICE_URL and that the stager is running.'
+        )
+      }
       const { data } = response
 
       if (!data.success) {
-        throw new Error(data.message || 'Upload failed')
+        throw new Error(
+          `The ipfs-file-stager at ${this.config.stageService} rejected the upload: ${data.message || 'Upload failed'}`
+        )
       }
 
       return data

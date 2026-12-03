@@ -64,7 +64,17 @@ npm install
 cp .env.example .env
 ```
 
-Customize `.env` for your services:
+Copy `.env.example` to `.env` and customize it, or set the variables in your
+shell. The full resolution rules are below.
+
+## Configuration
+
+The CLI reads `config/index.js` and loads `.env` through `dotenv`. Every value
+resolves in this order:
+
+1. **Environment variable** (a real environment variable or a line in `.env`)
+2. **Value written in `config/index.js`**
+3. **Built-in default**
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -72,12 +82,45 @@ Customize `.env` for your services:
 | `INTERFACE` | `consumer-api` | `consumer-api` (web 3) or `rest-api` (web 2) |
 | `PIN_SERVICE_URL` | `http://localhost:5031` | Instance of `ipfs-file-pin-service` |
 | `STAGE_SERVICE_URL` | `http://localhost:5040` | Instance of `ipfs-file-stager` |
+| `RESOLVE_PIN_SERVICE` | `false` | Force pin-service discovery even when `PIN_SERVICE_URL` is set |
 | `FEE_RATE_SAT_PER_BYTE` | `1` | Pin Claim TX mining fee rate (psffpp enforces a 500-sat floor) |
+
+### Pin-service URL (`PIN_SERVICE_URL`)
+
+Default: `http://localhost:5031`. The `PIN_SERVICE_URL` environment variable
+overrides the value in `config/index.js`, which overrides the built-in default.
+
+If `PIN_SERVICE_URL` is **not** set, the pin commands (`pin-quote`,
+`pin-claim`, `pin-claim-file`, `pin-status`, `pin-latest`, `download-file`)
+try to discover a usable pin-service through the configured consumer gateway
+before they run:
+
+1. `GET {WALLET_URL}/ipfs/service` names the `ipfs-file-pin-service` peer the
+   consumer selected.
+2. `GET {WALLET_URL}/ipfs/node` returns that peer's announcement. A pin-service
+   that set `WEB2_API` advertises its public REST URL in `jsonLd.web2Api`.
+
+Discovery only works with `INTERFACE=consumer-api` (the default). If it fails
+— the consumer is down, no pin-service provider has been discovered, or the
+provider did not set `WEB2_API` — the CLI stops with an error that names
+`PIN_SERVICE_URL` and the current default, instead of a confusing downstream
+connection error. Set `PIN_SERVICE_URL` explicitly to skip discovery. Pass
+`--resolve-pin-service` to a pin command, or set `RESOLVE_PIN_SERVICE=true`, to
+force discovery even when `PIN_SERVICE_URL` is set.
 
 A production pin-service can also be used by pointing `PIN_SERVICE_URL` at it
 (e.g. `https://pin.fullstack.cash`). Any instance of `ipfs-file-pin-service`
 that has `PAYOUT_ADDRESS` and `SATS_PER_MB` configured will answer
 `/ipfs/payment-address`.
+
+### Stager URL (`STAGE_SERVICE_URL`)
+
+Default: `http://localhost:5040`. The `STAGE_SERVICE_URL` environment variable
+overrides the value in `config/index.js`, which overrides the built-in default.
+There is no discovery for the stager. If it is unreachable, `file-upload` and
+`pin-claim-file` fail with an error that names `ipfs-file-stager`, the URL and
+`STAGE_SERVICE_URL`, so a staging failure is not mistaken for a pin or payment
+failure.
 
 ## Complete example: pin a file with BCH
 
