@@ -21,6 +21,8 @@ import WalletList from './src/commands/wallet-list.js'
 import WalletAddrs from './src/commands/wallet-addrs.js'
 import WalletBalance from './src/commands/wallet-balance.js'
 import SendBch from './src/commands/send-bch.js'
+import config from './config/index.js'
+import PinServiceResolver from './src/lib/pin-service-resolver.js'
 
 const downloadFile = new DownloadFile()
 const ipfsFileUpload = new IPFSFileUpload()
@@ -37,6 +39,18 @@ const sendBch = new SendBch()
 
 const program = new Command()
 
+// Commands that need a pin-service URL. For these, an unset PIN_SERVICE_URL is
+// resolved through the consumer gateway before the command runs.
+const PIN_SERVICE_COMMANDS = new Set([
+  'download-file',
+  'pin-quote',
+  'pin-claim-file',
+  'pin-claim',
+  'pin-status',
+  'pin-latest'
+])
+const pinServiceResolver = new PinServiceResolver()
+
 program
   .name('file-stage')
   .description(
@@ -50,6 +64,7 @@ program
 program.command('download-file')
   .description('Download a pinned file from the pin-service to the files/ directory.')
   .option('-c, --cid <string>', 'CID of the file to download')
+  .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(downloadFile.run)
 
 program.command('file-upload')
@@ -67,6 +82,7 @@ program.command('pin-quote')
   )
   .option('-f, --filename <string>', 'File name in the files/ directory')
   .option('-b, --bytes <number>', 'File size in bytes (alternative to -f)')
+  .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(pinQuote.run)
 
 program.command('pin-claim-file')
@@ -76,6 +92,7 @@ program.command('pin-claim-file')
   .option('-f, --filename <string>', 'File name in the files/ directory (required)')
   .option('-n, --name <string>', 'Wallet name that pays for the pin (required)')
   .option('-c, --cid <string>', 'CID of an already-staged file (skips upload)')
+  .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(pinClaimFile.run)
 
 program.command('pin-claim')
@@ -87,16 +104,19 @@ program.command('pin-claim')
   .option('-f, --filename <string>', 'File name (required)')
   .option('-a, --address <string>', 'BCH address submitting the claim (required)')
   .option('-c, --cid <string>', 'CID of the file (required)')
+  .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(pinClaim.run)
 
 program.command('pin-status')
   .description('Get the pin status of a CID from the pin-service.')
   .option('-c, --cid <string>', 'CID of the file to get the pin status of')
+  .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(pinStatus.run)
 
 program.command('pin-latest')
   .description('List the latest pins from the pin-service (paginated).')
   .option('-p, --page <number>', 'Page number', '1')
+  .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(pinLatest.run)
 
 // ---------------------------------------------------------------------------
@@ -130,4 +150,23 @@ program.command('send-bch')
   .option('-q, --qty <string>', 'the quantity of BCH to send')
   .action(sendBch.run)
 
-program.parseAsync(process.argv)
+// Resolve the pin-service URL before a pin command runs. If PIN_SERVICE_URL
+// was not set, discovery through the consumer gateway is attempted first, so a
+// missing service produces one clear error instead of a downstream
+// ECONNREFUSED.
+program.hook('preAction', async (thisCommand, actionCommand) => {
+  if (!PIN_SERVICE_COMMANDS.has(actionCommand.name())) return
+
+  const force = Boolean(actionCommand.opts().resolvePinService) ||
+    Boolean(config.resolvePinService)
+  const pinService = await pinServiceResolver.resolve({ force })
+
+  if (!config.pinServiceExplicit || force) {
+    console.log(`Pin service: ${pinService}`)
+  }
+})
+
+program.parseAsync(process.argv).catch((err) => {
+  console.error('Error:', err.message)
+  process.exit(1)
+})
