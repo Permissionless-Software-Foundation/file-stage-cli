@@ -26,16 +26,11 @@ class WalletList {
   }
 
   async run (flags = {}) {
-    try {
-      const walletData = await this.parseWallets()
+    const walletData = await this.parseWallets()
 
-      this.displayTable(walletData)
+    this.displayTable(walletData)
 
-      return true
-    } catch (err) {
-      console.error('Error in wallet-list: ', err.message)
-      return 0
-    }
+    return true
   }
 
   // Parse data from the wallets directory into a formatted array.

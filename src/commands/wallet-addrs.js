@@ -20,14 +20,9 @@ class WalletAddrs {
   }
 
   async run (flags = {}) {
-    try {
-      this.validateFlags(flags)
+    this.validateFlags(flags)
 
-      return await this.getAddrs(flags.name)
-    } catch (err) {
-      console.error('Error in wallet-addrs: ', err.message)
-      return 0
-    }
+    return this.getAddrs(flags.name)
   }
 
   validateFlags (flags = {}) {
@@ -41,24 +36,19 @@ class WalletAddrs {
   }
 
   async getAddrs (walletName) {
-    try {
-      const walletData = await this.walletUtil.loadWallet(walletName)
+    const walletData = await this.walletUtil.loadWallet(walletName)
 
-      console.log(' ')
-      console.log(`Cash Address: ${walletData.cashAddress}`)
-      console.log(`SLP Address: ${walletData.slpAddress}`)
-      console.log(`Legacy Address: ${walletData.legacyAddress}`)
-      console.log(' ')
+    console.log(' ')
+    console.log(`Cash Address: ${walletData.cashAddress}`)
+    console.log(`SLP Address: ${walletData.slpAddress}`)
+    console.log(`Legacy Address: ${walletData.legacyAddress}`)
+    console.log(' ')
 
-      // Return only the public addresses.
-      return {
-        cashAddress: walletData.cashAddress,
-        slpAddress: walletData.slpAddress,
-        legacyAddress: walletData.legacyAddress
-      }
-    } catch (err) {
-      console.error('Error in getAddrs()')
-      throw err
+    // Return only the public addresses.
+    return {
+      cashAddress: walletData.cashAddress,
+      slpAddress: walletData.slpAddress,
+      legacyAddress: walletData.legacyAddress
     }
   }
 }

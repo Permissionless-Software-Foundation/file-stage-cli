@@ -113,18 +113,24 @@ describe('#pin-claim', () => {
       assert.equal(result, true)
     })
 
-    it('should return 0 on error', async () => {
-      sandbox.stub(uut, 'pinClaim').throws(new Error('rejected'))
+    it('should throw on error so the CLI can exit non-zero', async () => {
+      sandbox.stub(uut, 'pinClaim').rejects(new Error('rejected'))
 
-      const result = await uut.run(FLAGS)
-
-      assert.equal(result, 0)
+      try {
+        await uut.run(FLAGS)
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'rejected')
+      }
     })
 
-    it('should return 0 on validation failure', async () => {
-      const result = await uut.run({})
-
-      assert.equal(result, 0)
+    it('should throw on validation failure', async () => {
+      try {
+        await uut.run({})
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'CID with the -c flag')
+      }
     })
   })
 })

@@ -34,14 +34,18 @@ describe('#file-upload', () => {
       assert.equal(result, true)
     })
 
-    it('should handle an error', async () => {
+    it('should throw on error so the CLI can exit non-zero', async () => {
       sandbox.stub(uut, 'fileUpload').throws(new Error('test error'))
       const flags = {
         filename: 'mutable-67ccefcca67097473e78ca10.json'
       }
-      const result = await uut.run(flags)
 
-      assert.equal(result, 0)
+      try {
+        await uut.run(flags)
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'test error')
+      }
     })
   })
 

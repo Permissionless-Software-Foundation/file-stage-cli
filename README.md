@@ -16,6 +16,13 @@ This CLI talks to two services:
 This CLI was forked from
 [file-pin-cli](https://github.com/Permissionless-Software-Foundation/file-pin-cli).
 
+## Exit codes
+
+Every command exits `0` **only** when it succeeded. Any failure — an
+unreachable service, a missing file, insufficient BCH, a rejected claim, a bad
+flag — prints a single error line and exits non-zero. An agent can therefore
+stop on the first non-zero exit instead of retrying forever.
+
 ## PS010 v2 payment flow (BCH only)
 
 Pinning is paid in **BCH satoshis** at the rate published by the pin-service.
@@ -28,14 +35,17 @@ There is no token burn and no USD oracle.
    ```
 
 2. Compute the required amount with the locked fee schedule
-   (`psffpp.requiredSatsBCH`):
+   (`psffpp.requiredSatsBCH`). The one canonical form is:
 
    ```
-   requiredSats = max(
-     ceil(fileSizeBytes * satsPerMb / 1000000),   // metered
-     max(ceil(satsPerMb / 10), 546)               // 100 KB minimum, 546-sat dust floor
-   )
+   requiredSats = max(metered, max(ceil(satsPerMb / 10), 546))
+   metered      = ceil(fileSizeBytes * satsPerMb / 1000000)
    ```
+
+   `ceil(satsPerMb / 10)` is the locked 100 KB minimum charge and `546` is the
+   BCH dust floor / minimum charge: a quote below the dust limit can never be
+   paid. This formula is the same one used by `pin-quote`, `pin-claim-file` and
+   the `psffpp` library — there is no second way to write it.
 
 3. Send at least `requiredSats` from a BCH wallet to `address`. That transaction
    is the **payment transaction**.
@@ -69,6 +79,21 @@ shell. The full resolution rules are below.
 
 ## Configuration
 
+The canonical configuration is the **public Cash Stack**, and it is exactly what
+`.env.example` contains:
+
+```bash
+WALLET_URL=https://free-bch.fullstack.cash
+INTERFACE=consumer-api
+PIN_SERVICE_URL=https://free-bch.fullstack.cash
+STAGE_SERVICE_URL=https://file-stage.fullstack.cash
+```
+
+Running against a local machine or a Cash Box on the LAN is the secondary case.
+Leave the two service URLs unset (or set them yourself) and the built-in
+defaults — `http://localhost:5031` for the pin-service and
+`http://localhost:5040` for the stager — are used.
+
 The CLI reads `config/index.js` and loads `.env` through `dotenv`. Every value
 resolves in this order:
 
@@ -76,19 +101,23 @@ resolves in this order:
 2. **Value written in `config/index.js`**
 3. **Built-in default**
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `WALLET_URL` | `https://free-bch.fullstack.cash` | Cash Stack back end used by `minimal-slp-wallet` |
-| `INTERFACE` | `consumer-api` | `consumer-api` (web 3) or `rest-api` (web 2) |
-| `PIN_SERVICE_URL` | `http://localhost:5031` | Instance of `ipfs-file-pin-service` |
-| `STAGE_SERVICE_URL` | `http://localhost:5040` | Instance of `ipfs-file-stager` |
-| `RESOLVE_PIN_SERVICE` | `false` | Force pin-service discovery even when `PIN_SERVICE_URL` is set |
-| `FEE_RATE_SAT_PER_BYTE` | `1` | Pin Claim TX mining fee rate (psffpp enforces a 500-sat floor) |
+| Variable | Public value (canonical) | Local / LAN default | Meaning |
+| --- | --- | --- | --- |
+| `WALLET_URL` | `https://free-bch.fullstack.cash` | — | Cash Stack back end used by `minimal-slp-wallet` |
+| `INTERFACE` | `consumer-api` | `consumer-api` | `consumer-api` (web 3) or `rest-api` (web 2) |
+| `PIN_SERVICE_URL` | `https://free-bch.fullstack.cash` | `http://localhost:5031` | Instance of `ipfs-file-pin-service` |
+| `STAGE_SERVICE_URL` | `https://file-stage.fullstack.cash` | `http://localhost:5040` | Instance of `ipfs-file-stager` |
+| `RESOLVE_PIN_SERVICE` | `false` | `false` | Force pin-service discovery even when `PIN_SERVICE_URL` is set |
+| `FEE_RATE_SAT_PER_BYTE` | `1` | `1` | Pin Claim TX mining fee rate (psffpp enforces a 500-sat floor) |
 
 ### Pin-service URL (`PIN_SERVICE_URL`)
 
-Default: `http://localhost:5031`. The `PIN_SERVICE_URL` environment variable
-overrides the value in `config/index.js`, which overrides the built-in default.
+Canonical: `https://free-bch.fullstack.cash`. Local / LAN (Cash Box, secondary):
+`http://localhost:5031` (the built-in default). The `PIN_SERVICE_URL`
+environment variable overrides the value in `config/index.js`, which overrides
+the built-in default.
+
+#### Discovery
 
 If `PIN_SERVICE_URL` is **not** set, the pin commands (`pin-quote`,
 `pin-claim`, `pin-claim-file`, `pin-status`, `pin-latest`, `download-file`)
@@ -100,23 +129,27 @@ before they run:
 2. `GET {WALLET_URL}/ipfs/node` returns that peer's announcement. A pin-service
    that set `WEB2_API` advertises its public REST URL in `jsonLd.web2Api`.
 
-Discovery only works with `INTERFACE=consumer-api` (the default). If it fails
-— the consumer is down, no pin-service provider has been discovered, or the
-provider did not set `WEB2_API` — the CLI stops with an error that names
-`PIN_SERVICE_URL` and the current default, instead of a confusing downstream
-connection error. Set `PIN_SERVICE_URL` explicitly to skip discovery. Pass
+Discovery only works with `INTERFACE=consumer-api` (the default) **and** only
+when the `ipfs-file-pin-service` provider advertises a `WEB2_API`. A provider
+that does not set `WEB2_API` cannot be discovered this way. In that case the CLI
+stops with an error that names `PIN_SERVICE_URL`, the value currently in use and
+the public pin-service, and you must set `PIN_SERVICE_URL` explicitly — use the
+consumer gateway URL, `https://free-bch.fullstack.cash`. Setting
+`PIN_SERVICE_URL` explicitly also skips discovery entirely. Pass
 `--resolve-pin-service` to a pin command, or set `RESOLVE_PIN_SERVICE=true`, to
 force discovery even when `PIN_SERVICE_URL` is set.
 
-A production pin-service can also be used by pointing `PIN_SERVICE_URL` at it
-(e.g. `https://pin.fullstack.cash`). Any instance of `ipfs-file-pin-service`
-that has `PAYOUT_ADDRESS` and `SATS_PER_MB` configured will answer
-`/ipfs/payment-address`.
+Any instance of `ipfs-file-pin-service` that has `PAYOUT_ADDRESS` and
+`SATS_PER_MB` configured will answer `/ipfs/payment-address`, so
+`PIN_SERVICE_URL` can point at any reachable instance.
 
 ### Stager URL (`STAGE_SERVICE_URL`)
 
-Default: `http://localhost:5040`. The `STAGE_SERVICE_URL` environment variable
-overrides the value in `config/index.js`, which overrides the built-in default.
+Canonical: `https://file-stage.fullstack.cash`. Local / LAN (Cash Box,
+secondary): `http://localhost:5040` (the built-in default). The
+`STAGE_SERVICE_URL` environment variable overrides the value in
+`config/index.js`, which overrides the built-in default.
+
 There is no discovery for the stager. If it is unreachable, `file-upload` and
 `pin-claim-file` fail with an error that names `ipfs-file-stager`, the URL and
 `STAGE_SERVICE_URL`, so a staging failure is not mistaken for a pin or payment
@@ -170,7 +203,8 @@ node file-stage.js wallet-create -n myWallet -d "My test wallet"
 - `-n` wallet name (required)
 - `-d` description (optional)
 
-The wallet file is written to `.wallets/<name>.json` with `chmod 600`. **Back it
+The wallet file is written to `.wallets/<name>.json` with `chmod 600`, and the
+command prints that repo-relative path (`./.wallets/<name>.json`). **Back it
 up**: the mnemonic in that file is the only way to recover the funds. The
 mnemonic and private key are never printed.
 
@@ -262,7 +296,15 @@ Uploads `files/myfile.json` to the stager and prints the CID. Staging is free.
 
 ```bash
 node file-stage.js pin-status -c bafybeic...
+node file-stage.js pin-status -c bafybeic... --json
 ```
+
+The default output is human-friendly: CID, filename, whether the data is
+pinned, the payment and claim txids, size, SHA256, and the claim/expiry times.
+Pass `--json` for clean machine-readable JSON containing only `cid`,
+`filename`, `dataPinned`, `proofOfBurnTxid`, `claimTxid`, `size` and `sha256`
+(when present on the record). Internal pin-service database fields (`__v`,
+`downloadTries`, `nextRetryAt`, `endpoint`) are never shown.
 
 #### Latest pins
 

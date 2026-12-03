@@ -26,36 +26,25 @@ class PinClaim {
   }
 
   async run (flags = {}) {
-    try {
-      this.validateFlags(flags)
+    this.validateFlags(flags)
 
-      const result = await this.pinClaim(flags)
+    const result = await this.pinClaim(flags)
 
-      console.log(result)
+    console.log(result)
 
-      return true
-    } catch (err) {
-      console.error('Error in pin-claim :', err.message)
-      return 0
-    }
+    return true
   }
 
-  // POST the claim to the pin-service.
+  // POST the claim to the pin-service. Errors propagate to file-stage.js, which
+  // prints them once and exits non-zero.
   async pinClaim (flags = {}) {
-    try {
-      const result = await this.pinServiceUtil.submitClaim({
-        paymentTxid: flags.proofOfBurnTxid,
-        cid: flags.cid,
-        claimTxid: flags.claimTxid,
-        filename: flags.filename,
-        address: flags.address
-      })
-
-      return result
-    } catch (err) {
-      console.log('Error in pinClaim()', err.message)
-      throw err
-    }
+    return this.pinServiceUtil.submitClaim({
+      paymentTxid: flags.proofOfBurnTxid,
+      cid: flags.cid,
+      claimTxid: flags.claimTxid,
+      filename: flags.filename,
+      address: flags.address
+    })
   }
 
   // Validate the command line flags.

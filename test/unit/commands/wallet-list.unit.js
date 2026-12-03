@@ -83,12 +83,15 @@ describe('#wallet-list', () => {
       assert.equal(result, true)
     })
 
-    it('should return 0 on error', async () => {
+    it('should throw on error', async () => {
       sandbox.stub(uut, 'parseWallets').rejects(new Error('test error'))
 
-      const result = await uut.run()
-
-      assert.equal(result, 0)
+      try {
+        await uut.run()
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'test error')
+      }
     })
   })
 })

@@ -73,10 +73,13 @@ describe('#wallet-addrs', () => {
       assert.equal(result.cashAddress, CASH_ADDRESS)
     })
 
-    it('should return 0 on validation failure', async () => {
-      const result = await uut.run({})
-
-      assert.equal(result, 0)
+    it('should throw on validation failure', async () => {
+      try {
+        await uut.run({})
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'wallet name with the -n flag')
+      }
     })
   })
 })

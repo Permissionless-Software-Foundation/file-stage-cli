@@ -2,9 +2,17 @@
   Quote the cost of pinning a file, in BCH satoshis.
 
   This is step 1 of the PS010 v2 payment flow: fetch the pin-service payout
-  address and sats-per-MB rate, then apply the locked fee schedule (metered
-  sats, 100 KB minimum charge, 546-sat dust floor). It does not pay or claim
-  anything, so it is safe to run before funding a wallet.
+  address and sats-per-MB rate, then apply the locked fee schedule:
+
+    requiredSats = max(metered, max(ceil(satsPerMb / 10), 546))
+    metered      = ceil(fileSizeBytes * satsPerMb / 1000000)
+
+  ceil(satsPerMb / 10) is the 100 KB minimum charge and 546 is the dust floor /
+  minimum charge. It does not pay or claim anything, so it is safe to run
+  before funding a wallet.
+
+  Errors are allowed to propagate: file-stage.js prints them once and exits
+  non-zero, so an agent can tell a failed quote from a successful one.
 */
 
 // Local libraries
@@ -30,26 +38,23 @@ class PinQuote {
   }
 
   async run (flags = {}) {
-    try {
-      this.validateFlags(flags)
+    this.validateFlags(flags)
 
-      const fileSizeBytes = this.getFileSizeBytes(flags)
-      const quote = await this.getQuote({ fileSizeBytes })
+    const fileSizeBytes = this.getFileSizeBytes(flags)
+    const quote = await this.getQuote({ fileSizeBytes })
 
-      console.log('\nPin quote (PS010 v2, BCH payment):')
-      console.log(`  File size:   ${fileSizeBytes} bytes`)
-      console.log(`  Rate:        ${quote.satsPerMb} sats per MB`)
-      console.log(`  Pay:         ${quote.satsRequired} sats`)
-      console.log(`  Pay to:      ${quote.address}`)
-      console.log('\nThe 100 KB minimum charge and the 546-sat dust floor are')
-      console.log('already included. Pay this amount, then submit the claim with')
-      console.log('pin-claim-file (or pin-claim if the claim TX already exists).')
+    console.log('\nPin quote (PS010 v2, BCH payment):')
+    console.log(`  File size:   ${fileSizeBytes} bytes`)
+    console.log(`  Rate:        ${quote.satsPerMb} sats per MB`)
+    console.log(`  Pay:         ${quote.satsRequired} sats`)
+    console.log(`  Pay to:      ${quote.address}`)
+    console.log('\nQuote = max(metered, max(ceil(satsPerMb / 10), 546)):')
+    console.log('ceil(satsPerMb / 10) is the 100 KB minimum charge and 546 is')
+    console.log('the dust floor, so both are already included in the amount above.')
+    console.log('Pay this amount, then submit the claim with pin-claim-file')
+    console.log('(or pin-claim if the claim TX already exists).')
 
-      return quote
-    } catch (err) {
-      console.error('Error in pin-quote:', err.message)
-      return 0
-    }
+    return quote
   }
 
   // Resolve the file size in bytes, either from a file in files/ or from an
@@ -57,7 +62,16 @@ class PinQuote {
   getFileSizeBytes (flags = {}) {
     if (flags.filename) {
       const filePath = `${__dirname}../../files/${flags.filename}`
-      const stats = this.fs.statSync(filePath)
+
+      let stats
+      try {
+        stats = this.fs.statSync(filePath)
+      } catch (err) {
+        throw new Error(
+          `Could not find ${flags.filename} in the files/ directory. ` +
+          'Check the -f flag, or use -b with the file size in bytes.'
+        )
+      }
 
       return stats.size
     }

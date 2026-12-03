@@ -188,12 +188,15 @@ describe('#pin-claim-file', () => {
   })
 
   describe('#run()', () => {
-    it('should return 0 on error', async () => {
+    it('should throw on error so the CLI can exit non-zero', async () => {
       sandbox.stub(uut, 'pinClaimFile').rejects(new Error('test error'))
 
-      const result = await uut.run({ filename: 'a.json', name: 'agent' })
-
-      assert.equal(result, 0)
+      try {
+        await uut.run({ filename: 'a.json', name: 'agent' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'test error')
+      }
     })
   })
 })

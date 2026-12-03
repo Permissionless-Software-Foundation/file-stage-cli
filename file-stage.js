@@ -39,6 +39,23 @@ const sendBch = new SendBch()
 
 const program = new Command()
 
+// Wrap a command action so that a failed command always exits non-zero.
+//
+// The CLI is used by agents that decide whether to retry or stop from the exit
+// code alone, so a failure must never exit 0. The error is printed exactly once
+// here: individual commands let errors propagate instead of logging them and
+// re-throwing (which used to print the same failure twice).
+function runCommand (name, action) {
+  return async (...args) => {
+    try {
+      await action(...args)
+    } catch (err) {
+      console.error(`Error in ${name}: ${err.message}`)
+      process.exitCode = 1
+    }
+  }
+}
+
 // Commands that need a pin-service URL. For these, an unset PIN_SERVICE_URL is
 // resolved through the consumer gateway before the command runs.
 const PIN_SERVICE_COMMANDS = new Set([
@@ -65,12 +82,12 @@ program.command('download-file')
   .description('Download a pinned file from the pin-service to the files/ directory.')
   .option('-c, --cid <string>', 'CID of the file to download')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
-  .action(downloadFile.run)
+  .action(runCommand('download-file', downloadFile.run))
 
 program.command('file-upload')
   .description('Upload a file from the files/ directory to ipfs-file-stager for staging.')
   .option('-f, --filename <string>', 'File Name (required)')
-  .action(ipfsFileUpload.run)
+  .action(runCommand('file-upload', ipfsFileUpload.run))
 
 // ---------------------------------------------------------------------------
 // Pin commands
@@ -83,7 +100,7 @@ program.command('pin-quote')
   .option('-f, --filename <string>', 'File name in the files/ directory')
   .option('-b, --bytes <number>', 'File size in bytes (alternative to -f)')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
-  .action(pinQuote.run)
+  .action(runCommand('pin-quote', pinQuote.run))
 
 program.command('pin-claim-file')
   .description(
@@ -93,7 +110,7 @@ program.command('pin-claim-file')
   .option('-n, --name <string>', 'Wallet name that pays for the pin (required)')
   .option('-c, --cid <string>', 'CID of an already-staged file (skips upload)')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
-  .action(pinClaimFile.run)
+  .action(runCommand('pin-claim-file', pinClaimFile.run))
 
 program.command('pin-claim')
   .description(
@@ -105,19 +122,20 @@ program.command('pin-claim')
   .option('-a, --address <string>', 'BCH address submitting the claim (required)')
   .option('-c, --cid <string>', 'CID of the file (required)')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
-  .action(pinClaim.run)
+  .action(runCommand('pin-claim', pinClaim.run))
 
 program.command('pin-status')
   .description('Get the pin status of a CID from the pin-service.')
   .option('-c, --cid <string>', 'CID of the file to get the pin status of')
+  .option('--json', 'Output clean JSON (cid, filename, dataPinned, proofOfBurnTxid, claimTxid, size, sha256)')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
-  .action(pinStatus.run)
+  .action(runCommand('pin-status', pinStatus.run))
 
 program.command('pin-latest')
   .description('List the latest pins from the pin-service (paginated).')
   .option('-p, --page <number>', 'Page number', '1')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
-  .action(pinLatest.run)
+  .action(runCommand('pin-latest', pinLatest.run))
 
 // ---------------------------------------------------------------------------
 // Wallet commands
@@ -127,28 +145,28 @@ program.command('wallet-create')
   .description('Create a new BCH wallet with name (-n) and description (-d).')
   .option('-n, --name <string>', 'wallet name')
   .option('-d, --description <string>', 'what the wallet is being used for')
-  .action(walletCreate.run)
+  .action(runCommand('wallet-create', walletCreate.run))
 
 program.command('wallet-list')
   .description('List existing wallets.')
-  .action(walletList.run)
+  .action(runCommand('wallet-list', walletList.run))
 
 program.command('wallet-addrs')
   .description('List the different addresses for a wallet.')
   .option('-n, --name <string>', 'wallet name')
-  .action(walletAddrs.run)
+  .action(runCommand('wallet-addrs', walletAddrs.run))
 
 program.command('wallet-balance')
   .description('Get balances in BCH and SLP tokens held by the wallet.')
   .option('-n, --name <string>', 'wallet name')
-  .action(walletBalance.run)
+  .action(runCommand('wallet-balance', walletBalance.run))
 
 program.command('send-bch')
   .description('Send BCH to an address.')
   .option('-n, --name <string>', 'wallet name sending BCH')
   .option('-a, --addr <string>', 'address to send BCH to')
   .option('-q, --qty <string>', 'the quantity of BCH to send')
-  .action(sendBch.run)
+  .action(runCommand('send-bch', sendBch.run))
 
 // Resolve the pin-service URL before a pin command runs. If PIN_SERVICE_URL
 // was not set, discovery through the consumer gateway is attempted first, so a
@@ -167,6 +185,8 @@ program.hook('preAction', async (thisCommand, actionCommand) => {
 })
 
 program.parseAsync(process.argv).catch((err) => {
+  // Errors raised before a command runs (for example by the preAction
+  // pin-service resolver) land here. Print once and exit non-zero.
   console.error('Error:', err.message)
   process.exit(1)
 })

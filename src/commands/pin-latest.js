@@ -6,6 +6,12 @@
 import axios from 'axios'
 import config from '../../config/index.js'
 
+// Local libraries
+import {
+  describeRequestError,
+  PUBLIC_PIN_SERVICE_URL
+} from '../lib/request-error.js'
+
 class PinLatest {
   constructor () {
     this.axios = axios
@@ -14,33 +20,43 @@ class PinLatest {
     this.run = this.run.bind(this)
     this.fetchPins = this.fetchPins.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
+    this.requestError = this.requestError.bind(this)
   }
 
   async run (flags = {}) {
-    try {
-      const page = this.validateFlags(flags)
+    const page = this.validateFlags(flags)
 
-      const result = await this.fetchPins(page)
+    const result = await this.fetchPins(page)
 
-      console.log(result.pins.pins)
+    console.log(result.pins.pins)
 
-      return true
-    } catch (err) {
-      console.error('Error in pin-latest:', err.message)
-      return 0
-    }
+    return true
   }
 
   async fetchPins (page) {
-    try {
-      const url = `${this.config.pinService}/ipfs/pins/${page}`
-      const response = await this.axios.get(url)
+    const url = `${this.config.pinService}/ipfs/pins/${page}`
 
-      return response.data
+    let response
+    try {
+      response = await this.axios.get(url)
     } catch (err) {
-      console.log('Error in fetchPins()', err.message)
-      throw err
+      throw this.requestError(url, err)
     }
+
+    return response.data
+  }
+
+  // Turn a failed request into an error that names the cause, PIN_SERVICE_URL,
+  // its current value and the public pin-service.
+  requestError (url, err) {
+    return describeRequestError({
+      url,
+      err,
+      serviceName: 'ipfs-file-pin-service',
+      envVar: 'PIN_SERVICE_URL',
+      currentUrl: this.config.pinService,
+      publicUrl: PUBLIC_PIN_SERVICE_URL
+    })
   }
 
   validateFlags (flags = {}) {

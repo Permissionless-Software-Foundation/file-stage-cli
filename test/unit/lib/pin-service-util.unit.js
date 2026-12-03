@@ -69,6 +69,42 @@ describe('#pin-service-util', () => {
         assert.include(err.message, 'did not return a usable satsPerMb')
       }
     })
+
+    it('should name the cause, PIN_SERVICE_URL and the public service on a connection failure', async () => {
+      // This is the shape axios produces for a refused connection, including
+      // the empty message that used to produce an empty error line.
+      const connectErr = new Error('')
+      connectErr.code = 'ECONNREFUSED'
+
+      try {
+        sandbox.stub(uut.axios, 'get').rejects(connectErr)
+        await uut.getPaymentAddress()
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.isNotEmpty(err.message)
+        assert.include(err.message, 'ECONNREFUSED')
+        assert.include(err.message, 'PIN_SERVICE_URL')
+        assert.include(err.message, uut.config.pinService)
+        assert.include(err.message, 'https://free-bch.fullstack.cash')
+        assert.equal(err.cause, connectErr)
+      }
+    })
+
+    it('should report the error code when the message is empty and not a connect error', async () => {
+      const badResponse = new Error('')
+      badResponse.code = 'ERR_BAD_RESPONSE'
+
+      try {
+        sandbox.stub(uut.axios, 'get').rejects(badResponse)
+        await uut.getPaymentAddress()
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'ERR_BAD_RESPONSE')
+        assert.include(err.message, 'PIN_SERVICE_URL')
+      }
+    })
   })
 
   describe('#getQuote()', () => {
@@ -188,6 +224,19 @@ describe('#pin-service-util', () => {
         assert.fail('Unexpected code path')
       } catch (err) {
         assert.include(err.message, 'cid is required')
+      }
+    })
+
+    it('should report the cause and PIN_SERVICE_URL on a request error', async () => {
+      try {
+        sandbox.stub(uut.axios, 'get').rejects(new Error('read ECONNRESET'))
+        await uut.getPinStatus(CID)
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'read ECONNRESET')
+        assert.include(err.message, 'PIN_SERVICE_URL')
+        assert.include(err.message, 'https://free-bch.fullstack.cash')
       }
     })
   })

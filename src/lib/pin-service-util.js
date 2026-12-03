@@ -20,9 +20,16 @@ import PSFFPP from 'psffpp'
 
 // Local libraries
 import config from '../../config/index.js'
+import {
+  describeRequestError,
+  PUBLIC_PIN_SERVICE_URL
+} from './request-error.js'
 
 // Bytes in a megabyte, per PS010 §3 (decimal MB, not MiB).
 const BYTES_PER_MB = 1000000
+
+const SERVICE_NAME = 'ipfs-file-pin-service'
+const ENV_VAR = 'PIN_SERVICE_URL'
 
 class PinServiceUtil {
   constructor () {
@@ -36,45 +43,67 @@ class PinServiceUtil {
     this.getQuote = this.getQuote.bind(this)
     this.submitClaim = this.submitClaim.bind(this)
     this.getPinStatus = this.getPinStatus.bind(this)
+    this.requestError = this.requestError.bind(this)
+  }
+
+  // Turn a failed request into an error that names the cause, PIN_SERVICE_URL,
+  // its current value and the public pin-service. Errors thrown by the command
+  // wrapper are printed once, so this class does not log.
+  requestError (url, err) {
+    return describeRequestError({
+      url,
+      err,
+      serviceName: SERVICE_NAME,
+      envVar: ENV_VAR,
+      currentUrl: this.config.pinService,
+      publicUrl: PUBLIC_PIN_SERVICE_URL
+    })
   }
 
   // Fetch the payout address and sats-per-MB rate from the pin-service.
   // Fails closed: a missing address or rate means the client must not pay.
   async getPaymentAddress () {
+    const url = `${this.config.pinService}/ipfs/payment-address`
+
+    let response
     try {
-      const url = `${this.config.pinService}/ipfs/payment-address`
-      const response = await this.axios.get(url)
-      const { data } = response
-
-      const { address, satsPerMb } = data || {}
-
-      if (!address || typeof address !== 'string') {
-        throw new Error(
-          `The pin-service at ${url} did not return a payout address. Refusing to pay.`
-        )
-      }
-      if (
-        typeof satsPerMb !== 'number' ||
-        !Number.isFinite(satsPerMb) ||
-        satsPerMb <= 0
-      ) {
-        throw new Error(
-          `The pin-service at ${url} did not return a usable satsPerMb rate. Refusing to pay.`
-        )
-      }
-
-      return { address, satsPerMb }
+      response = await this.axios.get(url)
     } catch (err) {
-      console.error('Error in pin-service-util.js/getPaymentAddress():', err.message)
-      throw err
+      throw this.requestError(url, err)
     }
+
+    const { data } = response
+    const { address, satsPerMb } = data || {}
+
+    if (!address || typeof address !== 'string') {
+      throw new Error(
+        `The pin-service at ${url} did not return a payout address. Refusing to pay.`
+      )
+    }
+    if (
+      typeof satsPerMb !== 'number' ||
+      !Number.isFinite(satsPerMb) ||
+      satsPerMb <= 0
+    ) {
+      throw new Error(
+        `The pin-service at ${url} did not return a usable satsPerMb rate. Refusing to pay.`
+      )
+    }
+
+    return { address, satsPerMb }
   }
 
   // Quote the cost of pinning a file of fileSizeBytes.
   //
-  // The fee schedule (metered sats, locked 100 KB minimum charge, 546-sat dust
-  // floor) lives in the psffpp library so the client, stager and pin-service
-  // can not drift apart. PS010 §3 is a decimal MB.
+  // The fee schedule is defined once, in the psffpp library, so the client,
+  // stager and pin-service can not drift apart:
+  //
+  //   requiredSats = max(metered, max(ceil(satsPerMb / 10), 546))
+  //   metered      = ceil(fileSizeBytes * satsPerMb / 1000000)
+  //
+  // ceil(satsPerMb / 10) is the locked 100 KB minimum charge (PS010 §3) and
+  // 546 is the BCH dust floor / minimum charge (an unpayable quote is useless).
+  // PS010 §3 is a decimal MB.
   async getQuote (inObj = {}) {
     const { fileSizeBytes } = inObj
 
@@ -105,52 +134,53 @@ class PinServiceUtil {
   // §5.2). The pin-service validates the payment, binds the txid and pins the
   // file.
   async submitClaim (inObj = {}) {
-    try {
-      const { paymentTxid, cid, claimTxid, filename, address } = inObj
+    const { paymentTxid, cid, claimTxid, filename, address } = inObj
 
-      if (!paymentTxid) throw new Error('paymentTxid is required to submit a claim.')
-      if (!cid) throw new Error('cid is required to submit a claim.')
-      if (!claimTxid) throw new Error('claimTxid is required to submit a claim.')
-      if (!filename) throw new Error('filename is required to submit a claim.')
-      if (!address) throw new Error('address is required to submit a claim.')
+    if (!paymentTxid) throw new Error('paymentTxid is required to submit a claim.')
+    if (!cid) throw new Error('cid is required to submit a claim.')
+    if (!claimTxid) throw new Error('claimTxid is required to submit a claim.')
+    if (!filename) throw new Error('filename is required to submit a claim.')
+    if (!address) throw new Error('address is required to submit a claim.')
 
-      const body = {
-        proofOfBurnTxid: paymentTxid,
-        cid,
-        claimTxid,
-        filename,
-        address
-      }
-
-      const url = `${this.config.pinService}/ipfs/pin-claim`
-      const response = await this.axios.post(url, body)
-      const { data } = response
-
-      if (!data || !data.success) {
-        throw new Error(
-          (data && data.message) || 'The pin-service rejected the Pin Claim.'
-        )
-      }
-
-      return data
-    } catch (err) {
-      console.error('Error in pin-service-util.js/submitClaim():', err.message)
-      throw err
+    const body = {
+      proofOfBurnTxid: paymentTxid,
+      cid,
+      claimTxid,
+      filename,
+      address
     }
+
+    const url = `${this.config.pinService}/ipfs/pin-claim`
+
+    let response
+    try {
+      response = await this.axios.post(url, body)
+    } catch (err) {
+      throw this.requestError(url, err)
+    }
+
+    const { data } = response
+
+    if (!data || !data.success) {
+      throw new Error(
+        (data && data.message) || 'The pin-service rejected the Pin Claim.'
+      )
+    }
+
+    return data
   }
 
   // Get the pin status of a CID from the pin-service.
   async getPinStatus (cid) {
+    if (!cid) throw new Error('cid is required to get pin status.')
+
+    const url = `${this.config.pinService}/ipfs/pin-status/${cid}`
+
     try {
-      if (!cid) throw new Error('cid is required to get pin status.')
-
-      const url = `${this.config.pinService}/ipfs/pin-status/${cid}`
       const response = await this.axios.get(url)
-
       return response.data
     } catch (err) {
-      console.error('Error in pin-service-util.js/getPinStatus():', err.message)
-      throw err
+      throw this.requestError(url, err)
     }
   }
 }

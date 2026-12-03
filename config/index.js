@@ -9,10 +9,14 @@
     2. Value written in this file
     3. Built-in default in this file
 
-  The two service URLs can be overridden like this:
+  The canonical configuration is the public Cash Stack:
 
-    PIN_SERVICE_URL=https://pin.example.com   # default http://localhost:5031
-    STAGE_SERVICE_URL=https://stage.example.com # default http://localhost:5040
+    PIN_SERVICE_URL=https://free-bch.fullstack.cash
+    STAGE_SERVICE_URL=https://file-stage.fullstack.cash
+
+  A local machine or a Cash Box on the LAN is the secondary case, using the
+  built-in defaults http://localhost:5031 (pin-service) and
+  http://localhost:5040 (stager).
 
   PIN_SERVICE_URL is the URL of an ipfs-file-pin-service. When it is not set,
   the CLI can try to discover one through the configured consumer gateway
@@ -44,6 +48,8 @@ const config = {
   interface: process.env.INTERFACE || 'consumer-api',
 
   // The URL for an instance of ipfs-file-pin-service.
+  // The canonical public deployment is https://free-bch.fullstack.cash; the
+  // default below (http://localhost:5031) is the local / LAN (Cash Box) case.
   // This is the service that quotes the BCH payment (PS010 v2
   // /ipfs/payment-address), validates the Pin Claim (/ipfs/pin-claim), reports
   // pin status (/ipfs/pin-status/:cid), lists pins (/ipfs/pins/:page) and
@@ -66,6 +72,8 @@ const config = {
   resolvePinService: process.env.RESOLVE_PIN_SERVICE === 'true',
 
   // The URL for an instance of ipfs-file-stager.
+  // The canonical public deployment is https://file-stage.fullstack.cash; the
+  // default below (http://localhost:5040) is the local / LAN (Cash Box) case.
   // Used only to stage (upload) a file on an IPFS node, so that the pin-service
   // can find the content (CID) when the Pin Claim is processed.
   //
