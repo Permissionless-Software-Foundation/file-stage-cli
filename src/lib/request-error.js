@@ -15,6 +15,9 @@
   callers can still inspect `err.code`.
 */
 
+// Global npm libraries
+import config from '../../config/index.js'
+
 // Error codes that mean "the request never reached the service".
 const CONNECT_ERROR_CODES = new Set([
   'ECONNREFUSED',
@@ -28,7 +31,12 @@ const CONNECT_ERROR_CODES = new Set([
 
 // Public, hosted deployments of each service. Error messages name these so a
 // first-time user sees a value that works, not just the localhost default.
-export const PUBLIC_PIN_SERVICE_URL = 'https://free-bch.fullstack.cash'
+//
+// The public pin-service is the Cash Stack consumer gateway, which is the same
+// host as config.walletUrl (and the gateway the pin-service resolver already
+// uses). Taking it from config keeps the hint in sync with a WALLET_URL
+// override instead of hardcoding a second copy of the URL.
+export const PUBLIC_PIN_SERVICE_URL = config.walletUrl
 export const PUBLIC_STAGE_SERVICE_URL = 'https://file-stage.fullstack.cash'
 
 // Read the underlying cause out of an axios/Node error. Never returns an empty

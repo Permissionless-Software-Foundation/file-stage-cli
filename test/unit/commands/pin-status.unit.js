@@ -8,6 +8,8 @@ import sinon from 'sinon'
 
 // Local libraries
 import PinStatus from '../../../src/commands/pin-status.js'
+import config from '../../../config/index.js'
+import { PUBLIC_PIN_SERVICE_URL } from '../../../src/lib/request-error.js'
 
 describe('#pin-status', () => {
   let uut
@@ -106,10 +108,15 @@ describe('#pin-status', () => {
         cid: 'bafybeic',
         filename: 'test.json',
         dataPinned: true,
+        validClaim: true,
         proofOfBurnTxid: 'payment-txid',
         claimTxid: 'claim-txid',
+        fileSize: 145,
+        satsPaid: 546,
+        payoutAddress: 'bitcoincash:qrhmpdplkmr2lwf8ekusaxzqntx7c9hp9utzcvkjcr',
+        // Not a real pin-service field: must not appear in the output.
         size: 1234,
-        sha256: 'abc123',
+        lighthouseStatus: 'uploaded',
         __v: 0,
         downloadTries: 2,
         nextRetryAt: '2026-01-01T00:00:00.000Z',
@@ -126,11 +133,14 @@ describe('#pin-status', () => {
         cid: 'bafybeic',
         filename: 'test.json',
         dataPinned: true,
+        validClaim: true,
         proofOfBurnTxid: 'payment-txid',
         claimTxid: 'claim-txid',
-        size: 1234,
-        sha256: 'abc123'
+        fileSize: 145,
+        satsPaid: 546,
+        payoutAddress: 'bitcoincash:qrhmpdplkmr2lwf8ekusaxzqntx7c9hp9utzcvkjcr'
       })
+      assert.notProperty(parsed, 'size')
       assert.notInclude(printed, '__v')
       assert.notInclude(printed, 'downloadTries')
       assert.notInclude(printed, 'nextRetryAt')
@@ -143,6 +153,10 @@ describe('#pin-status', () => {
         cid: 'bafybeic',
         filename: 'test.json',
         dataPinned: true,
+        validClaim: true,
+        fileSize: 145,
+        satsPaid: 546,
+        payoutAddress: 'bitcoincash:qrhmpdplkmr2lwf8ekusaxzqntx7c9hp9utzcvkjcr',
         __v: 0,
         downloadTries: 2,
         nextRetryAt: '2026-01-01T00:00:00.000Z',
@@ -154,6 +168,13 @@ describe('#pin-status', () => {
       assert.equal(result, true)
       const printed = logStub.args.map((args) => args.join(' ')).join('\n')
       assert.include(printed, 'Pin status for bafybeic')
+      assert.include(printed, 'Claim valid:  yes')
+      assert.include(printed, 'Size:         145 bytes')
+      assert.include(printed, 'Sats paid:    546')
+      assert.include(
+        printed,
+        'Payout:       bitcoincash:qrhmpdplkmr2lwf8ekusaxzqntx7c9hp9utzcvkjcr'
+      )
       assert.notInclude(printed, '__v')
       assert.notInclude(printed, 'downloadTries')
       assert.notInclude(printed, 'nextRetryAt')
@@ -237,6 +258,29 @@ describe('#pin-status', () => {
         assert.fail('Unexpected code path')
       } catch (err) {
         assert.include(err.message, 'No pin record found')
+      }
+    })
+
+    it('should take the public pin-service hint from config', async () => {
+      // The hint must not be a second hardcoded copy of the URL: it follows
+      // the configured public Cash Stack gateway (WALLET_URL).
+      assert.equal(PUBLIC_PIN_SERVICE_URL, config.walletUrl)
+    })
+
+    it('should name the configured public pin-service on a connection failure', async () => {
+      const connectErr = new Error('')
+      connectErr.code = 'ECONNREFUSED'
+
+      try {
+        sandbox.stub(uut.axios, 'get').rejects(connectErr)
+        await uut.getInfo({ cid: 'test' })
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'ECONNREFUSED')
+        assert.include(err.message, 'PIN_SERVICE_URL')
+        assert.include(err.message, uut.config.pinService)
+        assert.include(err.message, config.walletUrl)
       }
     })
 

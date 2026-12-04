@@ -23,14 +23,20 @@ import {
 } from '../lib/request-error.js'
 
 // Fields worth reporting to the user. Anything else is pin-service internals.
+//
+// The live pin-service record uses `fileSize` (there is no `size` field) and
+// carries the claim verdict plus the payment details. `validClaim` is the field
+// callers should use to decide whether the pin is actually claimed/valid.
 const PUBLIC_FIELDS = [
   'cid',
   'filename',
   'dataPinned',
+  'validClaim',
   'proofOfBurnTxid',
   'claimTxid',
-  'size',
-  'sha256'
+  'fileSize',
+  'satsPaid',
+  'payoutAddress'
 ]
 
 class PinStatus {
@@ -91,12 +97,22 @@ class PinStatus {
     if (record.dataPinned !== undefined) {
       console.log(`  Pinned:       ${record.dataPinned ? 'yes' : 'no'}`)
     }
-    if (record.size !== undefined) console.log(`  Size:         ${record.size} bytes`)
+    if (record.validClaim !== undefined) {
+      console.log(`  Claim valid:  ${record.validClaim ? 'yes' : 'no'}`)
+    }
+    if (record.fileSize !== undefined) {
+      console.log(`  Size:         ${record.fileSize} bytes`)
+    }
+    if (record.satsPaid !== undefined) {
+      console.log(`  Sats paid:    ${record.satsPaid}`)
+    }
+    if (record.payoutAddress) {
+      console.log(`  Payout:       ${record.payoutAddress}`)
+    }
     if (record.proofOfBurnTxid) {
       console.log(`  Payment txid: ${record.proofOfBurnTxid}`)
     }
     if (record.claimTxid) console.log(`  Claim txid:   ${record.claimTxid}`)
-    if (record.sha256) console.log(`  SHA256:       ${record.sha256}`)
     if (fileInfo.claimTime) console.log(`  Claimed at:   ${fileInfo.claimTime}`)
     if (fileInfo.expirationTime) {
       console.log(`  Expires:      ${fileInfo.expirationTime}`)
