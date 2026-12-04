@@ -162,8 +162,16 @@ class PinServiceUtil {
     const { data } = response
 
     if (!data || !data.success) {
+      // The pin-service reports two different failure shapes:
+      // - soft rejections (F2/F3/F6/F9/...) as HTTP 200 { success: false,
+      //   details: 'F9: ...' }. The actionable text, which for F9 names the
+      //   conflicting CID, lives in `details`.
+      // - thrown/internal errors as HTTP 4xx { message: '...' }.
+      // Prefer `details` and fall back to `message` so callers never lose the
+      // specific rejection reason.
       throw new Error(
-        (data && data.message) || 'The pin-service rejected the Pin Claim.'
+        (data && (data.details || data.message)) ||
+          'The pin-service rejected the Pin Claim.'
       )
     }
 

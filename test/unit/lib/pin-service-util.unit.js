@@ -189,6 +189,94 @@ describe('#pin-service-util', () => {
       }
     })
 
+    it('should surface `details` for a soft rejection (HTTP 200 F9)', async () => {
+      const details = `F9: Payment TX ${PAYMENT_TXID} is already claimed by CID ${CID}`
+
+      try {
+        sandbox.stub(uut.axios, 'post').resolves({
+          data: { success: false, details }
+        })
+
+        await uut.submitClaim({
+          paymentTxid: PAYMENT_TXID,
+          cid: CID,
+          claimTxid: CLAIM_TXID,
+          filename: 'test.json',
+          address: PAYOUT_ADDRESS
+        })
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, details)
+        assert.include(err.message, 'already claimed by CID')
+        assert.notInclude(err.message, 'The pin-service rejected the Pin Claim.')
+      }
+    })
+
+    it('should prefer `details` over `message` when both are present', async () => {
+      try {
+        sandbox.stub(uut.axios, 'post').resolves({
+          data: {
+            success: false,
+            details: 'F3: claim TX does not pay the quoted amount',
+            message: 'Bad Request'
+          }
+        })
+
+        await uut.submitClaim({
+          paymentTxid: PAYMENT_TXID,
+          cid: CID,
+          claimTxid: CLAIM_TXID,
+          filename: 'test.json',
+          address: PAYOUT_ADDRESS
+        })
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'F3: claim TX does not pay the quoted amount')
+        assert.notInclude(err.message, 'Bad Request')
+      }
+    })
+
+    it('should fall back to `message` when `details` is absent', async () => {
+      try {
+        sandbox.stub(uut.axios, 'post').resolves({
+          data: { success: false, message: 'No such mempool or blockchain transaction' }
+        })
+
+        await uut.submitClaim({
+          paymentTxid: PAYMENT_TXID,
+          cid: CID,
+          claimTxid: CLAIM_TXID,
+          filename: 'test.json',
+          address: PAYOUT_ADDRESS
+        })
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'No such mempool or blockchain transaction')
+        assert.notInclude(err.message, 'The pin-service rejected the Pin Claim.')
+      }
+    })
+
+    it('should use the generic text when the rejection body is empty', async () => {
+      try {
+        sandbox.stub(uut.axios, 'post').resolves({ data: { success: false } })
+
+        await uut.submitClaim({
+          paymentTxid: PAYMENT_TXID,
+          cid: CID,
+          claimTxid: CLAIM_TXID,
+          filename: 'test.json',
+          address: PAYOUT_ADDRESS
+        })
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.equal(err.message, 'The pin-service rejected the Pin Claim.')
+      }
+    })
+
     it('should require every claim field', async () => {
       try {
         await uut.submitClaim({ paymentTxid: PAYMENT_TXID, cid: CID })
