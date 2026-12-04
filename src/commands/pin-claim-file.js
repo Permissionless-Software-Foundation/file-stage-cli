@@ -18,6 +18,7 @@
 */
 
 // Local libraries
+import CidUtil from '../lib/cid-util.js'
 import PinServiceUtil from '../lib/pin-service-util.js'
 import WalletUtil from '../lib/wallet-util.js'
 import IPFSFileUpload from './file-upload.js'
@@ -33,23 +34,40 @@ const __dirname = url.fileURLToPath(new URL('.', import.meta.url))
 // propagation, so an immediate status check is usually too early.
 const STATUS_WAIT_MS = 6000
 
+// Backoff schedule for the status read after a submit error. The observed
+// failure mode is a response socket that dies shortly after the claim is
+// broadcast while the server still completes and records the claim, so the
+// first read is deliberately delayed and each retry waits longer. Three reads
+// at roughly 2s, 7s and 15s after the submit error (~15s total).
+const STATUS_RECOVERY_DELAYS_MS = [2000, 5000, 8000]
+
 class PinClaimFile {
   constructor () {
     // Encapsulate dependencies
+    this.cidUtil = CidUtil
     this.pinServiceUtil = new PinServiceUtil()
     this.walletUtil = new WalletUtil()
     this.ipfsFileUpload = new IPFSFileUpload()
     this.fs = fs
     this.statusWaitMs = STATUS_WAIT_MS
+    this.statusRecoveryDelaysMs = STATUS_RECOVERY_DELAYS_MS
 
     // Bind 'this' object to all subfunctions.
     this.run = this.run.bind(this)
     this.pinClaimFile = this.pinClaimFile.bind(this)
+    this.getFilePath = this.getFilePath.bind(this)
     this.getFileSizeBytes = this.getFileSizeBytes.bind(this)
+    this.deriveFileCid = this.deriveFileCid.bind(this)
     this.stageFile = this.stageFile.bind(this)
     this.payForPin = this.payForPin.bind(this)
     this.createClaimTx = this.createClaimTx.bind(this)
     this.reportStatus = this.reportStatus.bind(this)
+    this.findExistingClaim = this.findExistingClaim.bind(this)
+    this.reportExistingClaim = this.reportExistingClaim.bind(this)
+    this.alreadyPinnedResult = this.alreadyPinnedResult.bind(this)
+    this.hasValidClaim = this.hasValidClaim.bind(this)
+    this.claimRecorded = this.claimRecorded.bind(this)
+    this.getStatusAfterSubmitError = this.getStatusAfterSubmitError.bind(this)
     this.sleep = this.sleep.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
   }
@@ -57,8 +75,8 @@ class PinClaimFile {
   async run (flags = {}) {
     this.validateFlags(flags)
 
-    // Errors propagate to file-stage.js, which prints them once and sets a
-    // non-zero exit code.
+    // Errors (including a claim that could not be verified server-side)
+    // propagate to file-stage.js, which prints them once and exits non-zero.
     return this.pinClaimFile(flags)
   }
 
@@ -71,10 +89,54 @@ class PinClaimFile {
     console.log(`File:  ${filename}`)
     console.log(`Size:  ${fileSizeBytes} bytes`)
 
-    // 1. Stage the file (skip if the caller already has a CID).
+    // 1. Idempotency guard BEFORE staging.
+    //
+    // Derive the CIDv1 (raw) locally from the file, then ask the pin-service
+    // whether this content is already claimed. Checking before the upload
+    // means a retry does not re-stage the file, and a valid claim means there
+    // is nothing to pay for either.
     let cid = flags.cid
     if (!cid) {
+      const localCid = this.deriveFileCid(filename)
+
+      const localClaim = await this.findExistingClaim(localCid)
+      if (localClaim) {
+        return this.reportExistingClaim({
+          cid: localCid,
+          filename,
+          fileSizeBytes,
+          existingClaim: localClaim
+        })
+      }
+
+      // 2. Stage the file (free). The stager's CID is authoritative.
       cid = await this.stageFile(filename)
+
+      // Re-check against the authoritative CID in case it differs from the
+      // local derivation (the stager is the source of truth for the CID).
+      if (cid !== localCid) {
+        const stagedClaim = await this.findExistingClaim(cid)
+        if (stagedClaim) {
+          return this.reportExistingClaim({
+            cid,
+            filename,
+            fileSizeBytes,
+            existingClaim: stagedClaim
+          })
+        }
+      }
+    } else {
+      // The caller supplied the CID, so there is nothing to stage. Still
+      // check for an existing claim before any payment.
+      const existingClaim = await this.findExistingClaim(cid)
+      if (existingClaim) {
+        return this.reportExistingClaim({
+          cid,
+          filename,
+          fileSizeBytes,
+          existingClaim
+        })
+      }
     }
     console.log(`CID:   ${cid}`)
 
@@ -96,23 +158,85 @@ class PinClaimFile {
     console.log(`Payment txid: ${paymentTxid}`)
 
     // 5. Build and broadcast the Pin Claim, with the payment txid in field 2.
-    const claimTxid = await this.createClaimTx({
-      wallet,
-      cid,
-      filename,
-      paymentTxid
-    })
+    //
+    // A throw here happens after the payment is on-chain but before any pin
+    // record exists, so the pre-payment guard can not help and re-running the
+    // command would pay a second time. Report the payment txid and stop with
+    // a non-zero exit so the caller finishes the claim instead of retrying.
+    let claimTxid
+    try {
+      claimTxid = await this.createClaimTx({
+        wallet,
+        cid,
+        filename,
+        paymentTxid
+      })
+    } catch (err) {
+      // The command wrapper prints this message once and exits non-zero.
+      const message =
+        'Claim construction failed after the payment was broadcast.\n' +
+        `  payment already broadcast (${paymentTxid}) — do not re-run; finish with pin-claim\n` +
+        `  Cause: ${err.message}\n` +
+        `  Verify the payment: https://bch.loping.net/tx/${paymentTxid}\n` +
+        `  Then finish the claim with: node file-stage.js pin-claim -c ${cid} -p ${paymentTxid} -t <claim txid> -f ${filename} -a <wallet address>`
+
+      const wrapped = new Error(message)
+      wrapped.cause = err
+      throw wrapped
+    }
     console.log(`Claim txid:   ${claimTxid}`)
 
     // 6. Submit the claim to the pin-service.
-    const claimResult = await this.pinServiceUtil.submitClaim({
-      paymentTxid,
-      cid,
-      claimTxid,
-      filename,
-      address: wallet.walletInfo.cashAddress
-    })
-    console.log(`Claim submitted: ${JSON.stringify(claimResult)}`)
+    //
+    // The POST can fail after the pin-service has already recorded a valid
+    // claim (observed as 'socket hang up' after the payment and claim TXs
+    // broadcast). Retrying in that state would double-pay, so verify with
+    // the service before reporting failure.
+    let claimResult
+    try {
+      claimResult = await this.pinServiceUtil.submitClaim({
+        paymentTxid,
+        cid,
+        claimTxid,
+        filename,
+        address: wallet.walletInfo.cashAddress
+      })
+      console.log(`Claim submitted: ${JSON.stringify(claimResult)}`)
+    } catch (err) {
+      // Verify with a bounded retry: a single immediate read can land before
+      // the pin-service finishes writing the record. If no attempt sees a
+      // recorded claim, getStatusAfterSubmitError throws with the txids and the
+      // 'do not re-run' guidance, so the CLI exits non-zero without re-paying.
+      const recoveredStatus = await this.getStatusAfterSubmitError({
+        cid,
+        paymentTxid,
+        claimTxid,
+        submitError: err
+      })
+
+      console.log('\nclaim processed server-side (response error ignored); verify with pin-status')
+      console.log(`  Original error: ${err.message}`)
+      console.log(`  Payment txid:   ${recoveredStatus.proofOfBurnTxid || paymentTxid}`)
+      console.log(`  Claim txid:     ${recoveredStatus.claimTxid || claimTxid}`)
+      console.log(`  Verify with:    node file-stage.js pin-status -c ${cid}`)
+
+      // Idempotent success: report the claim record the service already has.
+      return {
+        cid,
+        filename,
+        fileSizeBytes,
+        paymentTxid: recoveredStatus.proofOfBurnTxid || paymentTxid,
+        claimTxid: recoveredStatus.claimTxid || claimTxid,
+        satsPaid: quote.satsRequired,
+        payoutAddress: quote.address,
+        claimResult: {
+          success: true,
+          recovered: true,
+          message: 'Claim processed server-side despite the response error.'
+        },
+        pinStatus: recoveredStatus
+      }
+    }
 
     // 7. Wait for validation/pinning, then report status.
     await this.sleep(this.statusWaitMs)
@@ -131,9 +255,14 @@ class PinClaimFile {
     }
   }
 
+  // Absolute path of a file in files/.
+  getFilePath (filename) {
+    return `${__dirname}../../files/${filename}`
+  }
+
   // Size of a file in files/, in bytes.
   getFileSizeBytes (filename) {
-    const filePath = `${__dirname}../../files/${filename}`
+    const filePath = this.getFilePath(filename)
 
     let stats
     try {
@@ -149,6 +278,11 @@ class PinClaimFile {
     }
 
     return stats.size
+  }
+
+  // Derive the CIDv1 (raw sha2-256) that the stager will assign to the file.
+  deriveFileCid (filename) {
+    return this.cidUtil.deriveCidFromFile(this.getFilePath(filename))
   }
 
   // Stage the file on ipfs-file-stager and return its CID.
@@ -233,6 +367,118 @@ class PinClaimFile {
     console.log(`  Download: ${this.pinServiceUtil.config.pinService}/ipfs/download/${cid}`)
 
     return status
+  }
+
+  // Return the pin record when the CID already has a valid claim, else null.
+  //
+  // A status read failure must not block a legitimate new pin: the pin-service
+  // returns an error for CIDs with no record yet, which is the normal case.
+  async findExistingClaim (cid) {
+    let status
+    try {
+      status = await this.pinServiceUtil.getPinStatus(cid)
+    } catch (err) {
+      // No record yet is the normal case for a new pin (the pin-service
+      // answers 404). A real connectivity problem will surface at getQuote().
+      return null
+    }
+
+    return this.hasValidClaim(status) ? status : null
+  }
+
+  // Print the idempotent-success message for an already-claimed CID.
+  reportExistingClaim (inObj = {}) {
+    const { cid, existingClaim } = inObj
+
+    console.log('\nCID already has a valid pin claim — nothing was paid.')
+    console.log(`  Payment txid: ${existingClaim.proofOfBurnTxid || 'unknown'}`)
+    console.log(`  Claim txid:   ${existingClaim.claimTxid || 'unknown'}`)
+    console.log(`  Verify with:  node file-stage.js pin-status -c ${cid}`)
+
+    return this.alreadyPinnedResult(inObj)
+  }
+
+  // Build the idempotent-success result without paying or submitting anything.
+  alreadyPinnedResult (inObj = {}) {
+    const { cid, filename, fileSizeBytes, existingClaim } = inObj
+
+    return {
+      cid,
+      filename,
+      fileSizeBytes,
+      alreadyPinned: true,
+      paymentTxid: existingClaim.proofOfBurnTxid || null,
+      claimTxid: existingClaim.claimTxid || null,
+      satsPaid: 0,
+      pinStatus: existingClaim
+    }
+  }
+
+  // PRE-PAYMENT guard: stop only when the pin-service explicitly says the claim
+  // is valid. A rejected or partial record (validClaim: false, or txids with no
+  // validity flag) must NOT stop the flow:
+  //   - a REJECTED claim has to let the user re-quote and pay again, and
+  //   - a payment-without-claim record still needs a claim to be built/submitted.
+  hasValidClaim (status) {
+    if (!status || typeof status !== 'object') return false
+    return status.validClaim === true
+  }
+
+  // POST-SUBMIT recovery: a claim is recorded server-side once it is valid, or
+  // once the record binds both the payment txid and the claim txid (the live
+  // service sometimes omits `validClaim` on a freshly written record).
+  claimRecorded (status) {
+    if (!status || typeof status !== 'object') return false
+    if (status.validClaim === true) return true
+    return Boolean(status.claimTxid && status.proofOfBurnTxid)
+  }
+
+  // Read the pin status after a submit error, with a bounded retry.
+  //
+  // A single immediate read can land before the pin-service finishes writing
+  // the record (the observed failure: the response socket dies shortly after
+  // the claim is broadcast while the server still completes). Retry three
+  // times with backoff. If no attempt sees a recorded claim, throw with the
+  // txids so the CLI exits non-zero WITHOUT letting the caller re-pay.
+  async getStatusAfterSubmitError (inObj = {}) {
+    const { cid, paymentTxid, claimTxid, submitError } = inObj
+    const delays = this.statusRecoveryDelaysMs
+    const attempts = delays.length
+
+    for (let i = 0; i < attempts; i++) {
+      // Wait before each read: the first read is deliberately not immediate.
+      await this.sleep(delays[i])
+
+      let status
+      try {
+        status = await this.pinServiceUtil.getPinStatus(cid)
+      } catch (err) {
+        console.log(
+          `Status check ${i + 1}/${attempts} after the submit error failed (${err.message}).`
+        )
+        continue
+      }
+
+      if (this.claimRecorded(status)) {
+        return status
+      }
+
+      console.log(
+        `Status check ${i + 1}/${attempts}: the pin-service has no valid claim for ${cid} yet.`
+      )
+    }
+
+    const cause = submitError ? ` (submit error: ${submitError.message})` : ''
+    const message =
+      `The pin-service did not confirm a valid claim for ${cid} after ${attempts} status checks${cause}.\n` +
+      `  Payment txid: ${paymentTxid}\n` +
+      `  Claim txid:   ${claimTxid}\n` +
+      '  do not re-run; finish with pin-claim\n' +
+      `  Verify with:  node file-stage.js pin-status -c ${cid}\n` +
+      `  Finish with:  node file-stage.js pin-claim -c ${cid} -p ${paymentTxid} -t ${claimTxid} -f <filename> -a <wallet address>`
+
+    // The command wrapper prints this message once and exits non-zero.
+    throw new Error(message)
   }
 
   sleep (ms) {
