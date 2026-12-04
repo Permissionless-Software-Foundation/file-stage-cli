@@ -86,7 +86,7 @@ describe('#pin-service-util', () => {
         assert.include(err.message, 'ECONNREFUSED')
         assert.include(err.message, 'PIN_SERVICE_URL')
         assert.include(err.message, uut.config.pinService)
-        assert.include(err.message, 'https://free-bch.fullstack.cash')
+        assert.include(err.message, uut.config.walletUrl)
         assert.equal(err.cause, connectErr)
       }
     })
@@ -236,7 +236,7 @@ describe('#pin-service-util', () => {
       } catch (err) {
         assert.include(err.message, 'read ECONNRESET')
         assert.include(err.message, 'PIN_SERVICE_URL')
-        assert.include(err.message, 'https://free-bch.fullstack.cash')
+        assert.include(err.message, uut.config.walletUrl)
       }
     })
   })
