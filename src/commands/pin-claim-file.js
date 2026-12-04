@@ -41,6 +41,12 @@ const STATUS_WAIT_MS = 6000
 // at roughly 2s, 7s and 15s after the submit error (~15s total).
 const STATUS_RECOVERY_DELAYS_MS = [2000, 5000, 8000]
 
+// BCH node error code for txn-mempool-conflict: the transaction spends an
+// input that another transaction already claimed. In the shared-payment shape
+// two concurrent runs build byte-identical payment txs from the same wallet;
+// the loser then hits this code while building the claim.
+const MEMPOOL_CONFLICT_CODE = 18
+
 class PinClaimFile {
   constructor () {
     // Encapsulate dependencies
@@ -61,6 +67,9 @@ class PinClaimFile {
     this.stageFile = this.stageFile.bind(this)
     this.payForPin = this.payForPin.bind(this)
     this.createClaimTx = this.createClaimTx.bind(this)
+    this.isMempoolConflict = this.isMempoolConflict.bind(this)
+    this.claimTxidFromError = this.claimTxidFromError.bind(this)
+    this.claimConstructionFailureMessage = this.claimConstructionFailureMessage.bind(this)
     this.reportStatus = this.reportStatus.bind(this)
     this.findExistingClaim = this.findExistingClaim.bind(this)
     this.reportExistingClaim = this.reportExistingClaim.bind(this)
@@ -173,12 +182,13 @@ class PinClaimFile {
       })
     } catch (err) {
       // The command wrapper prints this message once and exits non-zero.
-      const message =
-        'Claim construction failed after the payment was broadcast.\n' +
-        `  payment already broadcast (${paymentTxid}) — do not re-run; finish with pin-claim\n` +
-        `  Cause: ${err.message}\n` +
-        `  Verify the payment: https://bch.loping.net/tx/${paymentTxid}\n` +
-        `  Then finish the claim with: node file-stage.js pin-claim -c ${cid} -p ${paymentTxid} -t <claim txid> -f ${filename} -a <wallet address>`
+      const message = this.claimConstructionFailureMessage({
+        err,
+        paymentTxid,
+        cid,
+        filename,
+        walletName: flags.name
+      })
 
       const wrapped = new Error(message)
       wrapped.cause = err
@@ -306,7 +316,11 @@ class PinClaimFile {
 
     const cashAddress = wallet.walletInfo.cashAddress
     const balance = await wallet.getBalance()
-    const balanceSat = Math.round(Number(balance) * 100000000)
+    // wallet.getBalance() already returns SATOSHIS (confirmed + unconfirmed),
+    // so do not multiply by 1e8: doing so made this guard unreachable for any
+    // realistic balance and the payment only failed later inside sendBCH.
+    // Number()/round keeps the guard safe if a wallet returns a string.
+    const balanceSat = Math.round(Number(balance))
 
     if (balanceSat < satsRequired) {
       throw new Error(
@@ -342,6 +356,81 @@ class PinClaimFile {
     })
 
     return result.claimTxid
+  }
+
+  // True when the error (or its cause chain) reports a txn-mempool-conflict.
+  // bch-api surfaces the node's error code as `code` (18) and/or the string
+  // 'txn-mempool-conflict'; accept both shapes so the message is not tied to
+  // one HTTP client version.
+  isMempoolConflict (err) {
+    let current = err
+    for (let depth = 0; current && depth < 5; depth++) {
+      if (Number(current.code) === MEMPOOL_CONFLICT_CODE) return true
+
+      const texts = [current.message, current.error]
+      if (current.response && current.response.data) {
+        texts.push(current.response.data.error, current.response.data.message)
+      }
+      if (texts.some(text => typeof text === 'string' && /txn-mempool-conflict/i.test(text))) {
+        return true
+      }
+
+      current = current.cause
+    }
+
+    return false
+  }
+
+  // A claim txid attached to a construction error, when the claim did make it
+  // out but the call still threw. Only in this shape can pin-claim finish the
+  // same payment+claim, so only this shape keeps the 'do not re-run' guidance.
+  claimTxidFromError (err) {
+    let current = err
+    for (let depth = 0; current && depth < 5; depth++) {
+      if (typeof current.claimTxid === 'string' && current.claimTxid !== '') {
+        return current.claimTxid
+      }
+      current = current.cause
+    }
+
+    return null
+  }
+
+  // Message for a claim-construction failure that happened after the payment
+  // was broadcast.
+  //
+  // Two very different shapes must not share the old dead-end wording:
+  //   1. A claim txid is known, so pin-claim can still finish the same
+  //      payment+claim. Re-running would risk paying twice.
+  //   2. txn-mempool-conflict with no claim txid: the payment was shared with
+  //      an existing pin and is already claimed against another CID. There is
+  //      nothing to resume, and a fresh run (which pays again) is the only way
+  //      to pin this CID.
+  claimConstructionFailureMessage (inObj = {}) {
+    const { err, paymentTxid, cid, filename, walletName } = inObj
+    const claimTxid = this.claimTxidFromError(err)
+
+    const lines = ['Claim construction failed after the payment was broadcast.']
+
+    if (claimTxid) {
+      lines.push(`  payment already broadcast (${paymentTxid}) — do not re-run; finish with pin-claim`)
+      lines.push(`  Cause: ${err.message}`)
+      lines.push(`  Verify the payment: https://bch.loping.net/tx/${paymentTxid}`)
+      lines.push(`  Then finish the claim with: node file-stage.js pin-claim -c ${cid} -p ${paymentTxid} -t ${claimTxid} -f ${filename} -a <wallet address>`)
+      return lines.join('\n')
+    }
+
+    if (this.isMempoolConflict(err)) {
+      lines.push(`  this upload was NOT pinned; its payment (${paymentTxid}) was shared with an existing pin and is already claimed against another CID; a fresh run will pay again and is the only way to pin this CID.`)
+    } else {
+      lines.push(`  this upload was NOT pinned; payment (${paymentTxid}) was broadcast but no claim transaction was returned. A fresh run will either find an existing claim or pay again.`)
+    }
+
+    lines.push(`  Cause: ${err.message}`)
+    lines.push(`  Verify the payment: https://bch.loping.net/tx/${paymentTxid}`)
+    lines.push(`  Re-run to pin this CID: node file-stage.js pin-claim-file -f ${filename} -n ${walletName}`)
+
+    return lines.join('\n')
   }
 
   // Fetch and print the pin status. A status failure is reported but does not

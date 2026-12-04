@@ -16,8 +16,9 @@ const WALLET_ADDRESS = 'bitcoincash:qqs2wrahl6azn9qdyrmp9ygeejqvzr8ruv7e9m30fr'
 const PAYMENT_TXID = 'be4b63156c93f58ed311d403d9f756deda9abbc81d0fef8fbe5d769538b4261c'
 const CLAIM_TXID = 'c71e2f2cdf8658d90c61ac6183b8ffeeb359779807b317386044705d8352f0f2'
 
-// Build a fake minimal-slp-wallet instance.
-function fakeWallet ({ balance = 0.001, sendTxid = PAYMENT_TXID } = {}) {
+// Build a fake minimal-slp-wallet instance. `balance` is in satoshis, which
+// is what minimal-slp-wallet's getBalance() returns.
+function fakeWallet ({ balance = 100000, sendTxid = PAYMENT_TXID } = {}) {
   return {
     walletInfo: { cashAddress: WALLET_ADDRESS },
     initialize: sinon.stub().resolves(true),
@@ -115,6 +116,72 @@ describe('#pin-claim-file', () => {
       assert.isFalse(uut.claimRecorded({ proofOfBurnTxid: PAYMENT_TXID }))
       assert.isFalse(uut.claimRecorded({ validClaim: false }))
       assert.isFalse(uut.claimRecorded(undefined))
+    })
+  })
+
+  describe('#payForPin()', () => {
+    const PIN_COST = 3329
+
+    it('should refuse a 100-sat balance against a 3,329-sat pin', async () => {
+      const wallet = fakeWallet({ balance: 100 })
+
+      try {
+        await uut.payForPin({
+          wallet,
+          address: PAYOUT_ADDRESS,
+          satsRequired: PIN_COST
+        })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'Insufficient BCH')
+        assert.include(err.message, 'has 100 sats')
+        assert.include(err.message, `costs ${PIN_COST} sats`)
+        assert.include(err.message, 'escalate')
+      }
+
+      // The guard must stop before any broadcast.
+      assert.equal(wallet.send.callCount, 0)
+    })
+
+    it('should pass when a 12,819-sat balance covers the pin cost', async () => {
+      const wallet = fakeWallet({ balance: 12819 })
+
+      const txid = await uut.payForPin({
+        wallet,
+        address: PAYOUT_ADDRESS,
+        satsRequired: PIN_COST
+      })
+
+      assert.equal(txid, PAYMENT_TXID)
+      assert.deepEqual(wallet.send.firstCall.args[0], [
+        { address: PAYOUT_ADDRESS, amountSat: PIN_COST }
+      ])
+    })
+
+    it('should treat a string balance as satoshis', async () => {
+      const poorWallet = fakeWallet({ balance: '100' })
+
+      try {
+        await uut.payForPin({
+          wallet: poorWallet,
+          address: PAYOUT_ADDRESS,
+          satsRequired: PIN_COST
+        })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'has 100 sats')
+      }
+      assert.equal(poorWallet.send.callCount, 0)
+
+      // A string that covers the cost must also pass: no 1e8 multiplier.
+      const fundedWallet = fakeWallet({ balance: '12819' })
+      const txid = await uut.payForPin({
+        wallet: fundedWallet,
+        address: PAYOUT_ADDRESS,
+        satsRequired: PIN_COST
+      })
+      assert.equal(txid, PAYMENT_TXID)
+      assert.equal(fundedWallet.send.callCount, 1)
     })
   })
 
@@ -523,7 +590,7 @@ describe('#pin-claim-file', () => {
       assert.equal(statusStub.callCount, 4)
     })
 
-    it('should tell the caller not to re-run when claim construction throws after payment', async () => {
+    it('should report a truthful fresh-run message when claim construction has no claim txid', async () => {
       const wallet = fakeWallet()
       sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
       sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
@@ -542,12 +609,84 @@ describe('#pin-claim-file', () => {
         await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
         assert.fail('Unexpected code path')
       } catch (err) {
-        assert.include(err.message, `payment already broadcast (${PAYMENT_TXID})`)
-        assert.include(err.message, 'do not re-run; finish with pin-claim')
+        // No claim txid exists, so pin-claim cannot finish this run.
+        assert.notInclude(err.message, 'do not re-run')
+        assert.include(err.message, 'this upload was NOT pinned')
+        assert.include(err.message, `payment (${PAYMENT_TXID})`)
+        assert.include(err.message, 'A fresh run will either find an existing claim or pay again')
         assert.include(err.message, 'mempool rejected')
       }
 
       // Paid exactly once, and no claim POST was attempted.
+      assert.equal(wallet.send.callCount, 1)
+      assert.equal(submitStub.callCount, 0)
+    })
+
+    it('should keep do-not-rerun guidance when a claim txid exists on the error', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.pinServiceUtil, 'getPinStatus').resolves({ cid: CID })
+
+      // The claim did broadcast; only the response/return path was lost.
+      const claimError = new Error('claim response lost')
+      claimError.claimTxid = CLAIM_TXID
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().rejects(claimError)
+      })
+      const submitStub = sandbox.stub(uut.pinServiceUtil, 'submitClaim')
+
+      try {
+        await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, `payment already broadcast (${PAYMENT_TXID})`)
+        assert.include(err.message, 'do not re-run; finish with pin-claim')
+        assert.include(err.message, `-t ${CLAIM_TXID}`)
+        assert.include(err.message, 'claim response lost')
+      }
+
+      assert.equal(wallet.send.callCount, 1)
+      assert.equal(submitStub.callCount, 0)
+    })
+
+    it('should report the shared payment truthfully on txn-mempool-conflict', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.pinServiceUtil, 'getPinStatus').resolves({ cid: CID })
+
+      // The losing run of two concurrent, byte-identical payments.
+      const conflict = new Error('txn-mempool-conflict')
+      conflict.code = 18
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().rejects(conflict)
+      })
+      const submitStub = sandbox.stub(uut.pinServiceUtil, 'submitClaim')
+
+      try {
+        await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        // The old dead-end text must be gone: there is no claim txid to resume.
+        assert.notInclude(err.message, 'do not re-run')
+        assert.include(err.message, 'this upload was NOT pinned')
+        assert.include(err.message, `payment (${PAYMENT_TXID}) was shared with an existing pin`)
+        assert.include(err.message, 'already claimed against another CID')
+        assert.include(err.message, 'a fresh run will pay again and is the only way to pin this CID')
+        assert.include(err.message, 'txn-mempool-conflict')
+      }
+
       assert.equal(wallet.send.callCount, 1)
       assert.equal(submitStub.callCount, 0)
     })
