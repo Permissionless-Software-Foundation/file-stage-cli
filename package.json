@@ -35,5 +35,8 @@
         "npmPublish": false
       }
     ]
+  },
+  "standard": {
+    "env": ["mocha"]
   }
 }
