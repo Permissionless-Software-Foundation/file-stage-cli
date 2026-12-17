@@ -45,6 +45,26 @@ describe('#cli exit codes', () => {
     assert.include(result.stderr, 'wallet name with the -n flag')
   })
 
+  it('should suggest -n when the wallet name is passed positionally', () => {
+    const result = runCli(['wallet-balance', 'bogus-wallet'])
+
+    assert.notEqual(result.status, 0)
+    assert.include(
+      result.stderr,
+      'Did you mean: node file-stage.js wallet-balance -n bogus-wallet ?'
+    )
+  })
+
+  it('should explain how to create a missing wallet', () => {
+    const result = runCli(['wallet-balance', '-n', 'definitely-not-a-wallet'])
+
+    assert.notEqual(result.status, 0)
+    assert.include(
+      result.stderr,
+      "Wallet 'definitely-not-a-wallet' not found. Create it with: node file-stage.js wallet-create -n definitely-not-a-wallet"
+    )
+  })
+
   it('should exit non-zero when the -f file is missing', () => {
     const result = runCli(['pin-quote', '-f', 'definitely-not-here.json'])
 
