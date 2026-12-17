@@ -21,6 +21,7 @@
 import CidUtil from '../lib/cid-util.js'
 import PinServiceUtil from '../lib/pin-service-util.js'
 import WalletUtil from '../lib/wallet-util.js'
+import { walletNameError } from '../lib/flag-util.js'
 import IPFSFileUpload from './file-upload.js'
 import fs from 'fs'
 
@@ -81,8 +82,8 @@ class PinClaimFile {
     this.validateFlags = this.validateFlags.bind(this)
   }
 
-  async run (flags = {}) {
-    this.validateFlags(flags)
+  async run (flags = {}, command = {}) {
+    this.validateFlags(flags, command)
 
     // Errors (including a claim that could not be verified server-side)
     // propagate to file-stage.js, which prints them once and exits non-zero.
@@ -574,10 +575,10 @@ class PinClaimFile {
     return new Promise(resolve => setTimeout(resolve, ms))
   }
 
-  validateFlags (flags = {}) {
+  validateFlags (flags = {}, command = {}) {
     const name = flags.name
     if (!name || name === '') {
-      throw new Error('You must specify a wallet name with the -n flag.')
+      throw walletNameError('pin-claim-file', command)
     }
 
     const filename = flags.filename

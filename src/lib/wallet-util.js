@@ -86,7 +86,22 @@ class WalletUtil {
   // the mnemonic and private key: do not print or persist it anywhere else.
   async loadWallet (walletName) {
     const filename = this.walletPath(walletName)
-    const walletStr = await this.readFile(filename)
+
+    let walletStr
+    try {
+      walletStr = await this.readFile(filename)
+    } catch (err) {
+      // A missing wallet file is a normal user error, not a filesystem
+      // failure. Tell the caller how to create the wallet instead of dumping
+      // a raw ENOENT with an absolute path.
+      if (err && err.code === 'ENOENT') {
+        throw new Error(
+          `Wallet '${walletName}' not found. Create it with: node file-stage.js wallet-create -n ${walletName}`
+        )
+      }
+      throw err
+    }
+
     const walletData = JSON.parse(walletStr)
 
     if (!walletData || !walletData.wallet || !walletData.wallet.mnemonic) {

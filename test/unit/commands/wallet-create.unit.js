@@ -64,6 +64,18 @@ describe('#wallet-create', () => {
         assert.include(err.message, 'wallet name with the -n flag')
       }
     })
+
+    it('should suggest -n when a positional wallet name is supplied', () => {
+      try {
+        uut.validateFlags({}, { args: ['bogus-wallet'] })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.equal(
+          err.message,
+          'No wallet name provided via -n. Did you mean: node file-stage.js wallet-create -n bogus-wallet ?'
+        )
+      }
+    })
   })
 
   describe('#createWallet()', () => {
@@ -120,6 +132,18 @@ describe('#wallet-create', () => {
         assert.fail('Unexpected code path')
       } catch (err) {
         assert.include(err.message, 'wallet name with the -n flag')
+      }
+    })
+
+    it('should suggest the corrected command on a positional wallet name', async () => {
+      try {
+        await uut.run({}, { args: ['bogus-wallet'] })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.equal(
+          err.message,
+          'No wallet name provided via -n. Did you mean: node file-stage.js wallet-create -n bogus-wallet ?'
+        )
       }
     })
   })

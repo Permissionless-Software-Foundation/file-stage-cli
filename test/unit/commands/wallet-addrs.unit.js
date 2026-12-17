@@ -40,6 +40,18 @@ describe('#wallet-addrs', () => {
         assert.include(err.message, 'wallet name with the -n flag')
       }
     })
+
+    it('should suggest -n when a positional wallet name is supplied', () => {
+      try {
+        uut.validateFlags({}, { args: ['bogus-wallet'] })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.equal(
+          err.message,
+          'No wallet name provided via -n. Did you mean: node file-stage.js wallet-addrs -n bogus-wallet ?'
+        )
+      }
+    })
   })
 
   describe('#getAddrs()', () => {
@@ -79,6 +91,22 @@ describe('#wallet-addrs', () => {
         assert.fail('Unexpected code path')
       } catch (err) {
         assert.include(err.message, 'wallet name with the -n flag')
+      }
+    })
+
+    it('should throw an actionable error when the wallet file is missing', async () => {
+      const enoent = new Error('ENOENT: no such file or directory')
+      enoent.code = 'ENOENT'
+      sandbox.stub(uut.walletUtil, 'readFile').rejects(enoent)
+
+      try {
+        await uut.run({ name: 'nonexistent' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.equal(
+          err.message,
+          "Wallet 'nonexistent' not found. Create it with: node file-stage.js wallet-create -n nonexistent"
+        )
       }
     })
   })

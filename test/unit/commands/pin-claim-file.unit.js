@@ -59,6 +59,21 @@ describe('#pin-claim-file', () => {
       }
     })
 
+    it('should suggest -n when a positional wallet name is supplied', () => {
+      try {
+        uut.validateFlags(
+          { filename: 'a.json' },
+          { args: ['bogus-wallet'] }
+        )
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.equal(
+          err.message,
+          'No wallet name provided via -n. Did you mean: node file-stage.js pin-claim-file -n bogus-wallet ?'
+        )
+      }
+    })
+
     it('should require a filename', () => {
       try {
         uut.validateFlags({ name: 'agent' })
@@ -186,6 +201,26 @@ describe('#pin-claim-file', () => {
   })
 
   describe('#pinClaimFile()', () => {
+    it('should throw an actionable error when the wallet file is missing', async () => {
+      const enoent = new Error('ENOENT: no such file or directory')
+      enoent.code = 'ENOENT'
+      sandbox.stub(uut.walletUtil, 'readFile').rejects(enoent)
+      sandbox.stub(uut.pinServiceUtil, 'getPinStatus').resolves({ cid: CID })
+      sandbox
+        .stub(uut.ipfsFileUpload, 'fileUpload')
+        .resolves({ success: true, cid: CID })
+
+      try {
+        await uut.pinClaimFile({ filename: 'a.json', name: 'nonexistent' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.equal(
+          err.message,
+          "Wallet 'nonexistent' not found. Create it with: node file-stage.js wallet-create -n nonexistent"
+        )
+      }
+    })
+
     it('should stage, quote, pay, claim, submit and report', async () => {
       const wallet = fakeWallet()
       sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
