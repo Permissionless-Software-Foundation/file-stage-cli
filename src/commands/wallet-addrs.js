@@ -7,6 +7,7 @@
 
 // Local libraries
 import WalletUtil from '../lib/wallet-util.js'
+import { walletNameError } from '../lib/flag-util.js'
 
 class WalletAddrs {
   constructor () {
@@ -19,17 +20,17 @@ class WalletAddrs {
     this.getAddrs = this.getAddrs.bind(this)
   }
 
-  async run (flags = {}) {
-    this.validateFlags(flags)
+  async run (flags = {}, command = {}) {
+    this.validateFlags(flags, command)
 
     return this.getAddrs(flags.name)
   }
 
-  validateFlags (flags = {}) {
+  validateFlags (flags = {}, command = {}) {
     // Exit if wallet not specified.
     const name = flags.name
     if (!name || name === '') {
-      throw new Error('You must specify a wallet name with the -n flag.')
+      throw walletNameError('wallet-addrs', command)
     }
 
     return true

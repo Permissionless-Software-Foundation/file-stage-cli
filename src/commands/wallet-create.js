@@ -11,6 +11,7 @@ import BchWallet from 'minimal-slp-wallet'
 
 // Local libraries
 import WalletUtil from '../lib/wallet-util.js'
+import { walletNameError } from '../lib/flag-util.js'
 
 class WalletCreate {
   constructor () {
@@ -24,8 +25,8 @@ class WalletCreate {
     this.createWallet = this.createWallet.bind(this)
   }
 
-  async run (flags = {}) {
-    this.validateFlags(flags)
+  async run (flags = {}, command = {}) {
+    this.validateFlags(flags, command)
 
     const filename = this.walletUtil.walletPath(flags.name)
     const displayPath = this.walletUtil.walletDisplayPath(flags.name)
@@ -53,11 +54,11 @@ class WalletCreate {
     }
   }
 
-  validateFlags (flags = {}) {
+  validateFlags (flags = {}, command = {}) {
     // Exit if wallet not specified.
     const name = flags.name
     if (!name || name === '') {
-      throw new Error('You must specify a wallet name with the -n flag.')
+      throw walletNameError('wallet-create', command)
     }
 
     return true
