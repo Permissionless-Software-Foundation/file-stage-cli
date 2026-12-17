@@ -23,6 +23,25 @@ unreachable service, a missing file, insufficient BCH, a rejected claim, a bad
 flag — prints a single error line and exits non-zero. An agent can therefore
 stop on the first non-zero exit instead of retrying forever.
 
+## Quickstart
+
+From zero to a pinned file in four commands:
+
+```bash
+npm install                                        # or run with: npx file-stage-cli
+node file-stage.js wallet-create -n myWallet       # prints the Cash Address to fund
+# fund the printed Cash Address with BCH, then:
+node file-stage.js wallet-balance -n myWallet      # confirm the BCH arrived
+cp ./myfile.json files/
+node file-stage.js pin-claim-file -f myfile.json -n myWallet
+```
+
+`pin-claim-file` runs the full PS010 v2 loop in one command: stage → quote →
+pay BCH → claim → pin status. It prints the CID and the final pin status. For a
+runnable pin → verify → retrieve walkthrough, see
+[`example/e2e-pin-example.sh`](example/e2e-pin-example.sh) (it requires an
+already-funded wallet and never creates one).
+
 ## PS010 v2 payment flow (BCH only)
 
 Pinning is paid in **BCH satoshis** at the rate published by the pin-service.
@@ -176,7 +195,16 @@ node file-stage.js pin-claim-file -f myfile.json -n agent
 # 6. Check status later, or download the pinned file.
 node file-stage.js pin-status -c <cid>
 node file-stage.js download-file -c <cid>
+
+# 7. Files are also retrievable via the Lighthouse IPFS mirror.
+curl -sI https://gateway.lighthouse.storage/ipfs/<cid>
 ```
+
+Files are also retrievable via the Lighthouse mirror at
+`https://gateway.lighthouse.storage/ipfs/<cid>`.
+
+For a runnable end-to-end script (sample file → quote → pin → verify →
+download → mirror check), see [`example/e2e-pin-example.sh`](example/e2e-pin-example.sh).
 
 If the payment and claim transactions were already generated (for example, a
 previous `pin-claim-file` stopped after the claim), submit the claim with:
