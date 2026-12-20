@@ -22,6 +22,11 @@ Paying such an address with `pin-claim-file` used to throw:
 Expected property "0" of type Buffer(Length: 20), got Buffer(Length: 32)
 ```
 
+After that was fixed, paying the address with the node's dust-bound quote of
+546 sats failed at broadcast with `dust (code 64)` (surfaced from
+`router.js/sendTx()`): a 546-sat output on a 35-byte P2SH32 locking script is
+below the standard dust floor `((scriptBytes + 148) * 3)` = 549 sats.
+
 ## Root cause
 
 1. `minimal-slp-wallet@7.1.7` `lib/send-bch.js` `createTransaction()` converts
@@ -55,11 +60,29 @@ npm.
 | --- | --- | --- |
 | `@psf/bch-js@7.1.15` | `src/address.js` | Add `Address.isP2SH32Address(address)`: decode cashaddr, return true only for BCH prefixes with type `P2SH` and a 32-byte hash (version byte 11). |
 | `@psf/bch-js@7.1.15` | `src/transaction-builder.js` | Add `TransactionBuilder.p2sh32OutputScript(address)` building `aa20<hash256>87`; `addOutput()` uses it before the legacy path. |
-| `minimal-slp-wallet@7.1.7` | `lib/send-bch.js` | `createTransaction()` passes P2SH32 addresses through unchanged instead of calling `Address.toLegacyAddress()`. |
+| `minimal-slp-wallet@7.1.7` | `lib/send-bch.js` | `createTransaction()` passes P2SH32 addresses through unchanged instead of calling `Address.toLegacyAddress()`, and pads a P2SH32 output below its dust floor up to that floor (rounded up to the next 100 sats, 549 -> 600) before the UTXO/change calculation so the change output absorbs the top-up and the miner fee is unchanged. |
 
 P2PKH and P2SH20 code paths are untouched and stay byte-identical (covered by
 golden-transaction regression tests in
 `test/unit/lib/p2sh32-payment.unit.js`).
+
+## Dust padding
+
+The pin-service quotes the PS010 §3.3 dust bound of 546 sats (P2PKH-derived),
+which is below the dust floor of a 35-byte P2SH32 script:
+
+```
+dust floor = ((outputScriptByteLength) + 148) * 3 = (35 + 148) * 3 = 549 sats
+```
+
+Only P2SH32 destinations are padded, and the floor is rounded up to the next
+100 sats (600) as a small safety margin for nodes that also count the 9-byte
+output header in the dust calculation. The padding is applied in
+`createTransaction()` before `getNecessaryUtxosAndChange()`, so it is funded
+from the change output and the miner fee is unaffected. Overpaying above the
+quote is accepted by the pin-service (`validatePayment()` in
+`ipfs-file-pin-service/src/use-cases/bch-payment.js` only rejects
+`satsPaid < minimumAccepted`).
 
 ## Maintenance
 

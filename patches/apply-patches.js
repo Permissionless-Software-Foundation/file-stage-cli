@@ -119,18 +119,80 @@ const PATCHES = [
     id: 'minimal-slp-wallet-send-bch-p2sh32',
     marker: `${MARKER_PREFIX} send-bch.createTransaction`,
     file: 'node_modules/minimal-slp-wallet/lib/send-bch.js',
-    find: `      // Add outputs
+    find: `      // Determine the UTXOs needed to be spent for this TX, and the change
+      // that will be returned to the wallet.
+      const { necessaryUtxos, change } = this.getNecessaryUtxosAndChange(
+        outputs,
+        utxos,
+        walletInfo.fee
+      )
+
+      // Create an instance of the Transaction Builder.
+      const transactionBuilder = new this.bchjs.TransactionBuilder()
+
+      // Add inputs
+      necessaryUtxos.forEach(utxo => {
+        transactionBuilder.addInput(utxo.tx_hash, utxo.tx_pos)
+      })
+
+      // Add outputs
       outputs.forEach(receiver => {
         transactionBuilder.addOutput(
           this.bchjs.Address.toLegacyAddress(receiver.address),
           receiver.amountSat)
       })`,
-    replace: `      // Add outputs
-      // ${MARKER_PREFIX} send-bch.createTransaction
+    replace: `      // ${MARKER_PREFIX} send-bch.createTransaction
+      // P2SH32 dust padding. The pin-service quotes the legacy P2PKH dust
+      // bound (546 sats), but a P2SH32 output locks a 35-byte script
+      // (aa20<hash256>87) whose dust floor is ((35 + 148) * 3) = 549 sats, so
+      // a 546-sat output is rejected by the node as 'dust (code 64)'.
+      // Top the output up to the dust floor, rounded up to the next 100 sats
+      // (600) as a small safety margin. Only P2SH32 destinations are padded;
+      // P2PKH and P2SH20 outputs stay byte-identical. Done before the UTXO and
+      // change calculation so the change output absorbs the top-up and the
+      // miner fee is unchanged.
+      const txOutputs = outputs.map(receiver => {
+        const output = Object.assign({}, receiver)
+
+        if (!this.bchjs.Address.isP2SH32Address(output.address)) return output
+
+        const script = this.bchjs.TransactionBuilder.p2sh32OutputScript(
+          output.address
+        )
+        const dustFloor = Math.ceil(((script.length + 148) * 3) / 100) * 100
+
+        if (output.amountSat < dustFloor) {
+          console.log(
+            'P2SH32 output to ' + output.address + ' raised from ' +
+            output.amountSat + ' to ' + dustFloor + ' sats (dust floor).'
+          )
+          output.amountSat = dustFloor
+        }
+
+        return output
+      })
+
+      // Determine the UTXOs needed to be spent for this TX, and the change
+      // that will be returned to the wallet.
+      const { necessaryUtxos, change } = this.getNecessaryUtxosAndChange(
+        txOutputs,
+        utxos,
+        walletInfo.fee
+      )
+
+      // Create an instance of the Transaction Builder.
+      const transactionBuilder = new this.bchjs.TransactionBuilder()
+
+      // Add inputs
+      necessaryUtxos.forEach(utxo => {
+        transactionBuilder.addInput(utxo.tx_hash, utxo.tx_pos)
+      })
+
+      // Add outputs
       // P2SH32 cash addresses have a 32-byte hash and can not be converted to
       // a legacy address. Pass them through unchanged; the TransactionBuilder
       // builds the P2SH32 locking script directly.
-      outputs.forEach(receiver => {
+      txOutputs.forEach(receiver => {
         const address = this.bchjs.Address.isP2SH32Address(receiver.address)
           ? receiver.address
           : this.bchjs.Address.toLegacyAddress(receiver.address)

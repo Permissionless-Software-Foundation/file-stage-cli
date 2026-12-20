@@ -42,6 +42,82 @@ const PAYMENT_SAT = 3329
 // Serialized P2SH32 output: value (8 bytes LE) + script length 0x23 + script.
 const P2SH32_OUTPUT_HEX = `010d00000000000023${P2SH32_LOCKING_SCRIPT}`
 
+// The pin-service quotes the PS010 §3.3 dust bound (546 sats) for small files,
+// including the Gen-5 pool address above. A 546-sat output on a 35-byte P2SH32
+// locking script is below the dust floor the node enforces for that script
+// size, so the broadcast is rejected with `dust (code 64)`.
+const CANARY_QUOTE_SAT = 546
+
+// Dust floor used by the payment path: (output script bytes + 148) * 3.
+// 148 is the P2PKH input size convention used throughout this library; the
+// factor of 3 covers relay + spending cost, matching the standard dust rule.
+function dustFloorSats (outputScriptByteLength) {
+  return (outputScriptByteLength + 148) * 3
+}
+
+const P2SH32_DUST_FLOOR = dustFloorSats(35) // 549
+
+// Decode the outputs of a raw transaction hex into { value, script } objects.
+function parseOutputs (hex) {
+  const buf = Buffer.from(hex, 'hex')
+  let offset = 4 // version
+
+  const readVarInt = () => {
+    const first = buf[offset]
+    offset += 1
+    if (first < 0xfd) return first
+    if (first === 0xfd) {
+      const value = buf.readUInt16LE(offset)
+      offset += 2
+      return value
+    }
+    throw new Error('unsupported varint in test helper')
+  }
+
+  const inputCount = readVarInt()
+  for (let i = 0; i < inputCount; i++) {
+    offset += 32 // txid
+    offset += 4 // vout
+    const scriptLen = readVarInt()
+    offset += scriptLen
+    offset += 4 // sequence
+  }
+
+  const outputCount = readVarInt()
+  const outputs = []
+  for (let i = 0; i < outputCount; i++) {
+    const value = Number(buf.readBigUInt64LE(offset))
+    offset += 8
+    const scriptLen = readVarInt()
+    const script = buf.subarray(offset, offset + scriptLen).toString('hex')
+    offset += scriptLen
+    outputs.push({ value, script })
+  }
+
+  return outputs
+}
+
+// Sum of the values of the fake UTXOs consumed by a transaction hex.
+function sumInputValues (hex, utxos = FAKE_UTXOS) {
+  const buf = Buffer.from(hex, 'hex')
+  let offset = 4
+  const inputCount = buf[offset]
+  offset += 1
+  let total = 0
+  for (let i = 0; i < inputCount; i++) {
+    const txHash = buf.subarray(offset, offset + 32).toString('hex')
+    offset += 32
+    const vout = buf.readUInt32LE(offset)
+    offset += 4
+    const scriptLen = buf[offset]
+    offset += 1 + scriptLen + 4
+    const utxo = utxos.find(u => u.tx_hash === txHash && u.tx_pos === vout)
+    if (!utxo) throw new Error('test helper could not map input to a fake UTXO')
+    total += utxo.value
+  }
+  return { inputCount, total }
+}
+
 // Golden transactions captured from the unpatched dependencies. The P2PKH and
 // P2SH20 paths must stay byte-identical after the P2SH32 fix.
 const GOLDEN_P2PKH_TXID = '1acc5ee4c970e08077c48a863977ab06ace290b7675dcef3ed3ba098d9591fb0'
@@ -209,6 +285,95 @@ describe('#P2SH32 payment support', () => {
 
       assert.equal(tx.txid, GOLDEN_P2SH20_TXID)
       assert.equal(tx.hex, GOLDEN_P2SH20_HEX)
+    })
+  })
+
+  describe('#dust floor for 546-sat quotes', () => {
+    it('should reproduce the live failure: 546 sats is below the P2SH32 dust floor', () => {
+      // The pin-service quotes the legacy P2PKH-derived dust bound (546) for
+      // the Gen-5 pool address, but the 35-byte P2SH32 locking script has a
+      // higher dust floor, so the node rejects the broadcast as `dust (code 64)`.
+      assert.equal(P2SH32_LOCKING_SCRIPT.length / 2, 35)
+      assert.equal(P2SH32_DUST_FLOOR, 549)
+      assert.isBelow(CANARY_QUOTE_SAT, P2SH32_DUST_FLOOR)
+    })
+
+    it('should pad a 546-sat P2SH32 output up to at least the dust floor', async () => {
+      const tx = await buildPaymentTransaction(
+        wallet,
+        P2SH32_ADDRESS,
+        CANARY_QUOTE_SAT
+      )
+
+      const outputs = parseOutputs(tx.hex)
+      const payout = outputs.find(o => o.script === P2SH32_LOCKING_SCRIPT)
+      assert.isDefined(payout, 'P2SH32 payout output should be present')
+      assert.isAtLeast(payout.value, P2SH32_DUST_FLOOR)
+      // The floor is rounded up to the next 100 sats (549 -> 600) as a small
+      // safety margin for nodes that also count the output header bytes.
+      assert.equal(payout.value, Math.ceil(P2SH32_DUST_FLOOR / 100) * 100)
+      assert.equal(payout.value, 600)
+      // The padding is a small dust-only top-up, not a re-pricing of the quote.
+      assert.isBelow(payout.value - CANARY_QUOTE_SAT, 100)
+    })
+
+    it('should absorb the P2SH32 padding from change, leaving the fee unchanged', async () => {
+      const paddedTx = await buildPaymentTransaction(
+        wallet,
+        P2SH32_ADDRESS,
+        CANARY_QUOTE_SAT
+      )
+      const unpaddedTx = await buildPaymentTransaction(
+        wallet,
+        P2PKH_ADDRESS,
+        CANARY_QUOTE_SAT
+      )
+
+      const feeOf = hex => {
+        const { total } = sumInputValues(hex)
+        const outputTotal = parseOutputs(hex).reduce(
+          (sum, o) => sum + o.value,
+          0
+        )
+        return total - outputTotal
+      }
+
+      // Same fake UTXOs and the same 546-sat quote: the P2SH32 padding must come
+      // out of the change output, not out of the miner fee.
+      assert.equal(feeOf(paddedTx.hex), feeOf(unpaddedTx.hex))
+      assert.isAtLeast(feeOf(paddedTx.hex), 260)
+    })
+
+    it('should not pad P2PKH or P2SH20 outputs quoted at 546 sats', async () => {
+      const p2pkhTx = await buildPaymentTransaction(
+        wallet,
+        P2PKH_ADDRESS,
+        CANARY_QUOTE_SAT
+      )
+      const p2pkhPayout = parseOutputs(p2pkhTx.hex).find(
+        o => o.script === '76a91476a04053bda0a88bda5177b86a15c3b29f55987388ac'
+      )
+      assert.equal(p2pkhPayout.value, CANARY_QUOTE_SAT)
+
+      const p2sh20Tx = await buildPaymentTransaction(
+        wallet,
+        P2SH20_ADDRESS,
+        CANARY_QUOTE_SAT
+      )
+      const p2sh20Payout = parseOutputs(p2sh20Tx.hex).find(
+        o => o.script === P2SH20_LOCKING_SCRIPT
+      )
+      assert.equal(p2sh20Payout.value, CANARY_QUOTE_SAT)
+    })
+
+    it('should leave an output already above the dust floor untouched', async () => {
+      const tx = await buildPaymentTransaction(wallet, P2SH32_ADDRESS)
+
+      const payout = parseOutputs(tx.hex).find(
+        o => o.script === P2SH32_LOCKING_SCRIPT
+      )
+      assert.equal(payout.value, PAYMENT_SAT)
+      assert.include(tx.hex, P2SH32_OUTPUT_HEX)
     })
   })
 })
