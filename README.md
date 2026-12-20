@@ -96,6 +96,16 @@ cp .env.example .env
 Copy `.env.example` to `.env` and customize it, or set the variables in your
 shell. The full resolution rules are below.
 
+### P2SH32 payment support (patched dependencies)
+
+`npm install` runs `patches/apply-patches.js` (npm `postinstall`), which applies
+a small vendored patch to `minimal-slp-wallet@7.1.7` and `@psf/bch-js@7.1.15` in
+`node_modules` so `pin-claim-file` can pay P2SH32 payout addresses (cashaddr
+version byte 11, locking script `OP_HASH256 <32-byte hash256> OP_EQUAL`).
+No published version of those packages supports P2SH32 yet. Re-apply manually
+with `npm run patch:deps`; see [`patches/README.md`](patches/README.md) for
+the root cause and maintenance notes.
+
 ## Configuration
 
 The canonical configuration is the **public Cash Stack**, and it is exactly what
