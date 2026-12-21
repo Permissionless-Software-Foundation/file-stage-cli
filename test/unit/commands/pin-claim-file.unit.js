@@ -5,6 +5,9 @@
 // Global npm libraries
 import { assert } from 'chai'
 import sinon from 'sinon'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 
 // Local libraries
 import PinClaimFile from '../../../src/commands/pin-claim-file.js'
@@ -30,11 +33,14 @@ function fakeWallet ({ balance = 100000, sendTxid = PAYMENT_TXID } = {}) {
 describe('#pin-claim-file', () => {
   let uut
   let sandbox
+  let receiptsDir
 
   beforeEach(() => {
     sandbox = sinon.createSandbox()
     uut = new PinClaimFile()
     uut.sleep = sinon.stub().resolves(true)
+    receiptsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-receipts-'))
+    uut.receiptUtil.receiptsDir = receiptsDir
     sandbox.stub(uut.fs, 'statSync').returns({ size: 100000 })
     // The pre-staging guard derives the CID locally. Keep it deterministic and
     // matching the CID the fake stager returns unless a test overrides it.
@@ -43,6 +49,8 @@ describe('#pin-claim-file', () => {
 
   afterEach(() => {
     sandbox.restore()
+    delete process.env.CLAIM_CONFIRM_TIMEOUT_SECONDS
+    fs.rmSync(receiptsDir, { recursive: true, force: true })
   })
 
   describe('#validateFlags()', () => {
@@ -776,6 +784,165 @@ describe('#pin-claim-file', () => {
       assert.isTrue(result.alreadyPinned)
       assert.equal(result.cid, CID)
       assert.equal(result.satsPaid, 0)
+    })
+  })
+
+  describe('#resolveClaimWaitSeconds()', () => {
+    it('should default to 1800 seconds', () => {
+      assert.equal(uut.resolveClaimWaitSeconds({}), 1800)
+    })
+
+    it('should read CLAIM_CONFIRM_TIMEOUT_SECONDS from the environment', () => {
+      process.env.CLAIM_CONFIRM_TIMEOUT_SECONDS = '90'
+      assert.equal(uut.resolveClaimWaitSeconds({}), 90)
+    })
+
+    it('should let --claim-wait override the environment', () => {
+      process.env.CLAIM_CONFIRM_TIMEOUT_SECONDS = '90'
+      assert.equal(uut.resolveClaimWaitSeconds({ claimWait: '12' }), 12)
+    })
+
+    it('should reject a negative or non-numeric --claim-wait', () => {
+      try {
+        uut.resolveClaimWaitSeconds({ claimWait: 'abc' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, '--claim-wait must be a non-negative number')
+      }
+    })
+  })
+
+  describe('#submitClaimWithWait()', () => {
+    it('should retry an unconfirmed claim with exponential backoff until success', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+
+      const f3Error = () =>
+        new Error(`F3: Claim TX ${CLAIM_TXID} is not confirmed`)
+      const submitStub = sandbox.stub(uut.pinServiceUtil, 'submitClaim')
+      submitStub.onFirstCall().rejects(f3Error())
+      submitStub.onSecondCall().rejects(f3Error())
+      submitStub.onThirdCall().resolves({ success: true })
+
+      const logStub = sandbox.stub(console, 'log')
+      const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
+      statusStub.onFirstCall().resolves({ cid: CID })
+      statusStub.onSecondCall().resolves({
+        cid: CID,
+        dataPinned: true,
+        validClaim: true
+      })
+
+      const result = await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
+
+      // Two F3 rejections, then success on the third submit.
+      assert.equal(submitStub.callCount, 3)
+      // Backoff 30s, 60s, then the normal post-submit status wait.
+      assert.deepEqual(
+        uut.sleep.args.map(args => args[0]),
+        [30000, 60000, 6000]
+      )
+      assert.isTrue(result.claimResult.success)
+
+      // Each rejection reason was printed as a progress line.
+      const printed = logStub.args.map(args => args.join(' ')).join('\n')
+      assert.include(printed, `F3: Claim TX ${CLAIM_TXID} is not confirmed`)
+      assert.include(printed, 'Retrying submit in 30s')
+
+      // The local receipt records every attempt and the final pin time.
+      const receipt = uut.receiptUtil.readReceipt(CID)
+      assert.equal(receipt.cid, CID)
+      assert.equal(receipt.filename, 'a.json')
+      assert.equal(receipt.paymentTxid, PAYMENT_TXID)
+      assert.equal(receipt.claimTxid, CLAIM_TXID)
+      assert.equal(receipt.submitAttempts, 3)
+      assert.isString(receipt.pinnedAt)
+    })
+
+    it('should give up after the timeout and keep the recovery contract wording', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+      sandbox
+        .stub(uut.pinServiceUtil, 'submitClaim')
+        .rejects(new Error(`F3: Claim TX ${CLAIM_TXID} is not confirmed`))
+
+      const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
+      statusStub.onFirstCall().resolves({ cid: CID })
+      statusStub.resolves({ cid: CID, validClaim: false })
+
+      sandbox.stub(console, 'log')
+      try {
+        await uut.pinClaimFile({
+          filename: 'a.json',
+          name: 'agent',
+          claimWait: '60'
+        })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        // The existing recovery contract is preserved verbatim.
+        assert.include(err.message, 'do not re-run; finish with pin-claim')
+        assert.include(err.message, `Payment txid: ${PAYMENT_TXID}`)
+        assert.include(err.message, `Claim txid:   ${CLAIM_TXID}`)
+        assert.include(err.message, CID)
+        assert.include(
+          err.message,
+          `Finish with:  node file-stage.js pin-claim -c ${CID} -p ${PAYMENT_TXID} -t ${CLAIM_TXID} -f <filename> -a <wallet address>`
+        )
+      }
+
+      // 0s + 30s + 30s reaches the 60s timeout; then the 3 recovery reads.
+      assert.deepEqual(
+        uut.sleep.args.map(args => args[0]),
+        [30000, 30000, 2000, 5000, 8000]
+      )
+      const receipt = uut.receiptUtil.readReceipt(CID)
+      assert.equal(receipt.submitAttempts, 3)
+      assert.notProperty(receipt, 'pinnedAt')
+    })
+
+    it('should short-circuit when the claim is confirmed on the first submit', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+      const submitStub = sandbox
+        .stub(uut.pinServiceUtil, 'submitClaim')
+        .resolves({ success: true })
+      const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
+      statusStub.onFirstCall().resolves({ cid: CID })
+      statusStub.onSecondCall().resolves({ cid: CID, dataPinned: true })
+
+      await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
+
+      assert.equal(submitStub.callCount, 1)
+      // Only the normal post-submit status wait; no retry backoff.
+      assert.deepEqual(uut.sleep.args.map(args => args[0]), [6000])
+      assert.equal(uut.receiptUtil.readReceipt(CID).submitAttempts, 1)
     })
   })
 

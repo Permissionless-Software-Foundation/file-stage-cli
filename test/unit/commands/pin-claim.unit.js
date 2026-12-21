@@ -5,6 +5,9 @@
 // Global npm libraries
 import { assert } from 'chai'
 import sinon from 'sinon'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 
 // Local libraries
 import PinClaim from '../../../src/commands/pin-claim.js'
@@ -25,14 +28,18 @@ const FLAGS = {
 describe('#pin-claim', () => {
   let uut
   let sandbox
+  let receiptsDir
 
   beforeEach(() => {
     sandbox = sinon.createSandbox()
     uut = new PinClaim()
+    receiptsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-receipts-'))
+    uut.receiptUtil.receiptsDir = receiptsDir
   })
 
   afterEach(() => {
     sandbox.restore()
+    fs.rmSync(receiptsDir, { recursive: true, force: true })
   })
 
   describe('#validateFlags()', () => {
@@ -101,6 +108,35 @@ describe('#pin-claim', () => {
       assert.equal(body.claimTxid, CLAIM_TXID)
       assert.equal(body.filename, 'test.json')
       assert.equal(body.address, ADDRESS)
+    })
+  })
+
+  describe('#pinClaim() receipt', () => {
+    it('should persist a local receipt with the claim txids', async () => {
+      sandbox.stub(uut.pinServiceUtil, 'submitClaim').resolves({ success: true })
+
+      await uut.pinClaim(FLAGS)
+
+      const receipt = uut.receiptUtil.readReceipt(CID)
+      assert.deepEqual(receipt, {
+        cid: CID,
+        filename: 'test.json',
+        paymentTxid: PAYMENT_TXID,
+        claimTxid: CLAIM_TXID,
+        submitAttempts: 1
+      })
+    })
+
+    it('should add pinnedAt when the service reports dataPinned', async () => {
+      sandbox
+        .stub(uut.pinServiceUtil, 'submitClaim')
+        .resolves({ success: true, dataPinned: true })
+
+      await uut.pinClaim(FLAGS)
+
+      const receipt = uut.receiptUtil.readReceipt(CID)
+      assert.isString(receipt.pinnedAt)
+      assert.equal(receipt.submitAttempts, 1)
     })
   })
 

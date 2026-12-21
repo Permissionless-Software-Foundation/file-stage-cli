@@ -13,15 +13,18 @@
 
 // Local libraries
 import PinServiceUtil from '../lib/pin-service-util.js'
+import ReceiptUtil from '../lib/receipt-util.js'
 
 class PinClaim {
   constructor () {
     // Encapsulate dependencies
     this.pinServiceUtil = new PinServiceUtil()
+    this.receiptUtil = new ReceiptUtil()
 
     // Bind 'this' object to all subfunctions.
     this.run = this.run.bind(this)
     this.pinClaim = this.pinClaim.bind(this)
+    this.recordReceipt = this.recordReceipt.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
   }
 
@@ -37,14 +40,44 @@ class PinClaim {
 
   // POST the claim to the pin-service. Errors propagate to file-stage.js, which
   // prints them once and exits non-zero.
+  //
+  // A local receipt is written before the POST so an agent can still recover
+  // the txids if the submit fails. This command submits once; the waiting loop
+  // lives in pin-claim-file.
   async pinClaim (flags = {}) {
-    return this.pinServiceUtil.submitClaim({
+    const receipt = {
+      cid: flags.cid,
+      filename: flags.filename,
+      paymentTxid: flags.proofOfBurnTxid,
+      claimTxid: flags.claimTxid,
+      submitAttempts: 1
+    }
+    this.recordReceipt(receipt)
+
+    const result = await this.pinServiceUtil.submitClaim({
       paymentTxid: flags.proofOfBurnTxid,
       cid: flags.cid,
       claimTxid: flags.claimTxid,
       filename: flags.filename,
       address: flags.address
     })
+
+    if (result && result.dataPinned === true) {
+      this.recordReceipt({ ...receipt, pinnedAt: new Date().toISOString() })
+    }
+
+    return result
+  }
+
+  // Persist a local receipt without letting a filesystem problem mask the
+  // submit result.
+  recordReceipt (receipt = {}) {
+    try {
+      return this.receiptUtil.saveReceipt(receipt)
+    } catch (err) {
+      console.error(`Could not write local receipt: ${err.message}`)
+      return null
+    }
   }
 
   // Validate the command line flags.
