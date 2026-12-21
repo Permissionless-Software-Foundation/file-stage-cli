@@ -10,7 +10,8 @@
 
 // Global npm libraries
 import { assert } from 'chai'
-import { spawnSync } from 'child_process'
+import { spawnSync, spawn } from 'child_process'
+import http from 'http'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
@@ -20,14 +21,33 @@ const CLI = path.resolve(__dirname, '../../file-stage.js')
 // Port 9 (discard) is closed on test machines, so a request fails immediately.
 const UNREACHABLE_PIN_SERVICE = 'http://127.0.0.1:9'
 
-function runCli (args) {
+function runCli (args, env = {}) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
     timeout: 120000,
     env: {
       ...process.env,
-      PIN_SERVICE_URL: UNREACHABLE_PIN_SERVICE
+      PIN_SERVICE_URL: UNREACHABLE_PIN_SERVICE,
+      ...env
     }
+  })
+}
+
+function runCliAsync (args, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      env: {
+        ...process.env,
+        PIN_SERVICE_URL: UNREACHABLE_PIN_SERVICE,
+        ...env
+      }
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', status => resolve({ status, stdout, stderr }))
   })
 }
 
@@ -83,6 +103,100 @@ describe('#cli exit codes', () => {
     )
     // The error line must carry a cause, not be an empty message.
     assert.notMatch(result.stderr, /Error in pin-quote:\s*$/m)
+  })
+
+  it('should log the resolved service URLs on stderr only', () => {
+    const result = runCli(['pin-status', '-c', 'bafybeic'], {
+      STAGE_SERVICE_URL: 'http://127.0.0.1:5040'
+    })
+
+    assert.include(
+      result.stderr,
+      `using pin-service ${UNREACHABLE_PIN_SERVICE} | stager http://127.0.0.1:5040`
+    )
+    assert.notInclude(result.stdout, 'using pin-service')
+  })
+
+  it('should print the discovered pin-service URL when resolution uses discovery', async () => {
+    const gateway = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json')
+      if (req.url === '/ipfs/service') {
+        res.end(JSON.stringify({ selectedIpfsFileProvider: 'peer-a' }))
+        return
+      }
+      if (req.url === '/ipfs/node') {
+        res.end(JSON.stringify({
+          thisNode: {
+            peerData: [
+              {
+                from: 'peer-a',
+                data: {
+                  jsonLd: {
+                    protocol: 'ipfs-file-pin-service',
+                    web2Api: 'http://127.0.0.1:9/'
+                  }
+                }
+              }
+            ]
+          }
+        }))
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ message: 'not found' }))
+    })
+    await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve))
+    const gatewayPort = gateway.address().port
+
+    try {
+      const result = await runCliAsync(['pin-status', '-c', 'bafybeic'], {
+        PIN_SERVICE_URL: '',
+        RESOLVE_PIN_SERVICE: 'true',
+        WALLET_URL: `http://127.0.0.1:${gatewayPort}`,
+        INTERFACE: 'consumer-api',
+        STAGE_SERVICE_URL: 'http://127.0.0.1:5040'
+      })
+
+      assert.notEqual(result.status, 0)
+      assert.include(
+        result.stderr,
+        `using pin-service ${UNREACHABLE_PIN_SERVICE} | stager http://127.0.0.1:5040`
+      )
+    } finally {
+      await new Promise(resolve => gateway.close(resolve))
+    }
+  })
+
+  it('should parse --json and print not-found JSON on stdout with URLs on stderr', async () => {
+    const server = http.createServer((req, res) => {
+      res.statusCode = 404
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ message: 'not found' }))
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+
+    try {
+      const result = await runCliAsync(
+        ['pin-status', '-c', 'bafkreinotfoundjson0001', '--json'],
+        {
+          PIN_SERVICE_URL: `http://127.0.0.1:${port}`,
+          STAGE_SERVICE_URL: 'http://127.0.0.1:5040'
+        }
+      )
+
+      assert.notEqual(result.status, 0)
+      assert.include(
+        result.stderr,
+        `using pin-service http://127.0.0.1:${port} | stager http://127.0.0.1:5040`
+      )
+      const parsed = JSON.parse(result.stdout.trim())
+      assert.equal(parsed.status, 'not-found')
+      assert.equal(parsed.cid, 'bafkreinotfoundjson0001')
+      assert.isNull(parsed.receipt)
+    } finally {
+      await new Promise(resolve => server.close(resolve))
+    }
   })
 
   it('should exit non-zero when the pin-service returns no pin record', () => {

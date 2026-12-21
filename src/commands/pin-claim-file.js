@@ -11,6 +11,9 @@
     5. Build+broadcast the Pin Claim TX with the payment txid in OP_RETURN
        field 2 (the wire field is still called `proofOfBurnTxid`).
     6. POST /ipfs/pin-claim with the payment txid, claim txid, CID and filename.
+       The service rejects a Pin Claim whose TX is still unconfirmed (F3), so
+       the submit is retried with exponential backoff until the claim TX is
+       confirmed or the wait times out.
     7. GET /ipfs/pin-status/:cid and report the result.
 
   SECURITY: the wallet file (mnemonic/private key) is never printed. It lives
@@ -20,6 +23,7 @@
 // Local libraries
 import CidUtil from '../lib/cid-util.js'
 import PinServiceUtil from '../lib/pin-service-util.js'
+import ReceiptUtil from '../lib/receipt-util.js'
 import WalletUtil from '../lib/wallet-util.js'
 import { walletNameError } from '../lib/flag-util.js'
 import IPFSFileUpload from './file-upload.js'
@@ -48,6 +52,14 @@ const STATUS_RECOVERY_DELAYS_MS = [2000, 5000, 8000]
 // the loser then hits this code while building the claim.
 const MEMPOOL_CONFLICT_CODE = 18
 
+// Backoff for retrying POST /ipfs/pin-claim while the claim TX is unconfirmed.
+// The pin-service rejects a 0-conf claim (F3 rule), so the CLI retries the
+// submit itself: start at 30s, double up to 120s, and give up after 30 minutes
+// unless overridden by --claim-wait or CLAIM_CONFIRM_TIMEOUT_SECONDS.
+const SUBMIT_RETRY_START_MS = 30000
+const SUBMIT_RETRY_CAP_MS = 120000
+const DEFAULT_CLAIM_WAIT_SECONDS = 1800
+
 class PinClaimFile {
   constructor () {
     // Encapsulate dependencies
@@ -55,9 +67,13 @@ class PinClaimFile {
     this.pinServiceUtil = new PinServiceUtil()
     this.walletUtil = new WalletUtil()
     this.ipfsFileUpload = new IPFSFileUpload()
+    this.receiptUtil = new ReceiptUtil()
     this.fs = fs
     this.statusWaitMs = STATUS_WAIT_MS
     this.statusRecoveryDelaysMs = STATUS_RECOVERY_DELAYS_MS
+    this.submitRetryStartMs = SUBMIT_RETRY_START_MS
+    this.submitRetryCapMs = SUBMIT_RETRY_CAP_MS
+    this.defaultClaimWaitSeconds = DEFAULT_CLAIM_WAIT_SECONDS
 
     // Bind 'this' object to all subfunctions.
     this.run = this.run.bind(this)
@@ -78,6 +94,10 @@ class PinClaimFile {
     this.hasValidClaim = this.hasValidClaim.bind(this)
     this.claimRecorded = this.claimRecorded.bind(this)
     this.getStatusAfterSubmitError = this.getStatusAfterSubmitError.bind(this)
+    this.submitClaimWithWait = this.submitClaimWithWait.bind(this)
+    this.isClaimNotConfirmedError = this.isClaimNotConfirmedError.bind(this)
+    this.resolveClaimWaitSeconds = this.resolveClaimWaitSeconds.bind(this)
+    this.recordReceipt = this.recordReceipt.bind(this)
     this.sleep = this.sleep.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
   }
@@ -197,21 +217,41 @@ class PinClaimFile {
     }
     console.log(`Claim txid:   ${claimTxid}`)
 
-    // 6. Submit the claim to the pin-service.
+    // Persist a local receipt now that both txids exist. It is updated on
+    // every submit attempt and when the pin is confirmed, so an agent can read
+    // ./.file-stage/receipts/<cid>.json instead of scraping output.
+    const claimWaitSeconds = this.resolveClaimWaitSeconds(flags)
+    const receipt = {
+      cid,
+      filename,
+      paymentTxid,
+      claimTxid,
+      submitAttempts: 0
+    }
+    const submitState = { attempts: 0 }
+    this.recordReceipt(receipt)
+
+    // 6. Submit the claim to the pin-service, retrying while the claim TX is
+    // still unconfirmed (F3). A successful first attempt returns immediately:
+    // no waiting when the claim is already confirmed.
     //
-    // The POST can fail after the pin-service has already recorded a valid
-    // claim (observed as 'socket hang up' after the payment and claim TXs
+    // The POST can also fail after the pin-service has already recorded a
+    // valid claim (observed as 'socket hang up' after the payment and claim TXs
     // broadcast). Retrying in that state would double-pay, so verify with
     // the service before reporting failure.
     let claimResult
     try {
-      claimResult = await this.pinServiceUtil.submitClaim({
+      const submitOutcome = await this.submitClaimWithWait({
         paymentTxid,
         cid,
         claimTxid,
         filename,
-        address: wallet.walletInfo.cashAddress
+        address: wallet.walletInfo.cashAddress,
+        timeoutMs: claimWaitSeconds * 1000,
+        receipt,
+        submitState
       })
+      claimResult = submitOutcome.result
       console.log(`Claim submitted: ${JSON.stringify(claimResult)}`)
     } catch (err) {
       // Verify with a bounded retry: a single immediate read can land before
@@ -230,6 +270,16 @@ class PinClaimFile {
       console.log(`  Payment txid:   ${recoveredStatus.proofOfBurnTxid || paymentTxid}`)
       console.log(`  Claim txid:     ${recoveredStatus.claimTxid || claimTxid}`)
       console.log(`  Verify with:    node file-stage.js pin-status -c ${cid}`)
+
+      if (recoveredStatus.dataPinned === true) {
+        this.recordReceipt({
+          ...receipt,
+          paymentTxid: recoveredStatus.proofOfBurnTxid || paymentTxid,
+          claimTxid: recoveredStatus.claimTxid || claimTxid,
+          submitAttempts: submitState.attempts,
+          pinnedAt: new Date().toISOString()
+        })
+      }
 
       // Idempotent success: report the claim record the service already has.
       return {
@@ -252,6 +302,14 @@ class PinClaimFile {
     // 7. Wait for validation/pinning, then report status.
     await this.sleep(this.statusWaitMs)
     const pinStatus = await this.reportStatus(cid)
+
+    if (pinStatus && pinStatus.dataPinned === true) {
+      this.recordReceipt({
+        ...receipt,
+        submitAttempts: submitState.attempts,
+        pinnedAt: new Date().toISOString()
+      })
+    }
 
     return {
       cid,
@@ -569,6 +627,140 @@ class PinClaimFile {
 
     // The command wrapper prints this message once and exits non-zero.
     throw new Error(message)
+  }
+
+  // Resolve how long to wait for claim confirmation, in seconds. The CLI flag
+  // wins over CLAIM_CONFIRM_TIMEOUT_SECONDS, which wins over the 30 minute
+  // default.
+  resolveClaimWaitSeconds (flags = {}) {
+    const rawFlag = flags.claimWait
+    if (rawFlag !== undefined && rawFlag !== null && rawFlag !== '') {
+      const seconds = Number(rawFlag)
+      if (!Number.isFinite(seconds) || seconds < 0) {
+        throw new Error('--claim-wait must be a non-negative number of seconds.')
+      }
+      return seconds
+    }
+
+    const rawEnv = process.env.CLAIM_CONFIRM_TIMEOUT_SECONDS
+    if (rawEnv !== undefined && rawEnv !== '') {
+      const seconds = Number(rawEnv)
+      if (Number.isFinite(seconds) && seconds >= 0) return seconds
+    }
+
+    return this.defaultClaimWaitSeconds
+  }
+
+  // True when a submit rejection is the pin-service's "claim TX not confirmed"
+  // answer (F3). Accept the shape from the wire and from axios error causes.
+  isClaimNotConfirmedError (err) {
+    let current = err
+    for (let depth = 0; current && depth < 5; depth++) {
+      const texts = [current.message, current.error]
+      if (current.response && current.response.data) {
+        texts.push(
+          current.response.data.details,
+          current.response.data.message,
+          current.response.data.error
+        )
+      }
+
+      if (
+        texts.some(
+          text =>
+            typeof text === 'string' &&
+            (/not confirmed/i.test(text) || /\bF3\b/.test(text))
+        )
+      ) {
+        return true
+      }
+
+      current = current.cause
+    }
+
+    return false
+  }
+
+  // POST the claim, retrying with exponential backoff while the service says
+  // the claim TX is not confirmed yet. Any other error (for example 'socket
+  // hang up') is thrown immediately for the existing recovery path.
+  //
+  // On timeout this throws an error marked `claimWaitTimeout` with the last
+  // rejection as its cause, so the caller can fall back to the recovery path.
+  async submitClaimWithWait (inObj = {}) {
+    const {
+      paymentTxid,
+      cid,
+      claimTxid,
+      filename,
+      address,
+      timeoutMs = this.defaultClaimWaitSeconds * 1000,
+      receipt = {},
+      submitState = { attempts: 0 }
+    } = inObj
+
+    const capMs = this.submitRetryCapMs || SUBMIT_RETRY_CAP_MS
+    let delayMs = this.submitRetryStartMs || SUBMIT_RETRY_START_MS
+    let waitedMs = 0
+    let attempt = 0
+
+    while (true) {
+      attempt += 1
+      submitState.attempts = attempt
+      this.recordReceipt({ ...receipt, submitAttempts: attempt })
+
+      try {
+        const result = await this.pinServiceUtil.submitClaim({
+          paymentTxid,
+          cid,
+          claimTxid,
+          filename,
+          address
+        })
+
+        return { result, attempts: attempt }
+      } catch (err) {
+        this.recordReceipt({ ...receipt, submitAttempts: attempt })
+
+        if (!this.isClaimNotConfirmedError(err)) {
+          throw err
+        }
+
+        console.log(
+          `Claim not confirmed yet (submit attempt ${attempt}): ${err.message}`
+        )
+
+        const remainingMs = timeoutMs - waitedMs
+        if (remainingMs <= 0) {
+          const timeoutErr = new Error(
+            `Timed out after ${Math.round(waitedMs / 1000)}s waiting for the claim TX to confirm: ${err.message}`
+          )
+          timeoutErr.claimWaitTimeout = true
+          timeoutErr.cause = err
+          throw timeoutErr
+        }
+
+        const sleepMs = Math.min(delayMs, capMs, remainingMs)
+        console.log(
+          `  Retrying submit in ${Math.round(sleepMs / 1000)}s (waited ${Math.round(waitedMs / 1000)}s of ${Math.round(timeoutMs / 1000)}s).`
+        )
+
+        await this.sleep(sleepMs)
+        waitedMs += sleepMs
+        delayMs = Math.min(delayMs * 2, capMs)
+      }
+    }
+  }
+
+  // Persist a local receipt without letting a filesystem problem abort a pin
+  // whose transactions are already broadcast.
+  recordReceipt (receipt = {}) {
+    try {
+      return this.receiptUtil.saveReceipt(receipt)
+    } catch (err) {
+      console.error(`Could not write local receipt: ${err.message}`)
+      return null
+    }
   }
 
   sleep (ms) {

@@ -58,10 +58,17 @@ value is a BCH payment txid, not a token burn) → `GET /ipfs/pin-status/<cid>` 
 - **Budget math.** A 64 KB file quotes 546 sats (BCH dust floor); published rate is
   ~$0.01/MB/yr. `minimal-slp-wallet` auto-attaches a 2,000-sat PSF donation to every
   transaction — expect that on top of the quote.
-- **Verify, don't trust.** `pin-status --json` is machine-readable; check
-  `dataPinned: true`. Pins are mirrored to `gateway.lighthouse.storage/ipfs/<cid>` at pin
-  time (bonus, not a promise) — verify the bytes with `sha256sum` on whichever gateway you
-  use.
+- **Verify, don't trust.** `pin-status --json` is machine-readable; check `dataPinned: true`. A
+  Lighthouse mirror (`gateway.lighthouse.storage/ipfs/<cid>`) is **best-effort, per pin** — it can
+  be missing (402/404) and is never a promise. The guarantees are the primary gateway + the
+  on-chain claim; verify the bytes with `sha256sum` on whichever gateway you use.
+- **Claim confirmation.** `pin-claim-file` waits for the claim TX to confirm before submitting
+  (default max 1800s; `--claim-wait <seconds>` or `CLAIM_CONFIRM_TIMEOUT_SECONDS` to override).
+  Each attempt is logged with the service's reason line. On timeout the recovery receipt
+  (payment txid + claim txid + CID) is printed — finish manually with `pin-claim`.
+- **Local receipts.** Both claim commands persist `./.file-stage/receipts/<cid>.json`
+  (`paymentTxid`, `claimTxid`, `submitAttempts`) — machine-readable state for agents; `pin-status`
+  falls back to it when the service record is not there yet.
 - **Retrieval.** Public gateway: `/ipfs/view/<cid>`, `/ipfs/download/<cid>`, or
   `node file-stage.js download-file -c <cid>`.
 

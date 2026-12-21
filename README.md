@@ -37,7 +37,12 @@ node file-stage.js pin-claim-file -f myfile.json -n myWallet
 ```
 
 `pin-claim-file` runs the full PS010 v2 loop in one command: stage → quote →
-pay BCH → claim → pin status. It prints the CID and the final pin status. For a
+pay BCH → claim → pin status. It prints the CID and the final pin status. The
+pin-service rejects unconfirmed Pin Claims (F3), so after broadcasting the
+claim TX the CLI retries `POST /ipfs/pin-claim` with exponential backoff (30s,
+60s, then 120s) until the claim confirms. The default wait is 1800s; override
+with `--claim-wait <seconds>` or `CLAIM_CONFIRM_TIMEOUT_SECONDS`. A local
+receipt is written to `./.file-stage/receipts/<cid>.json` (git-ignored). For a
 runnable pin → verify → retrieve walkthrough, see
 [`example/e2e-pin-example.sh`](example/e2e-pin-example.sh) (it requires an
 already-funded wallet and never creates one).
@@ -338,11 +343,24 @@ node file-stage.js pin-status -c bafybeic... --json
 ```
 
 The default output is human-friendly: CID, filename, whether the data is
-pinned, the payment and claim txids, size, SHA256, and the claim/expiry times.
-Pass `--json` for clean machine-readable JSON containing only `cid`,
-`filename`, `dataPinned`, `proofOfBurnTxid`, `claimTxid`, `size` and `sha256`
+pinned, the payment and claim txids (falling back to the local receipt), size,
+and the claim/expiry times. Pass `--json` for clean machine-readable JSON
+containing only `cid`, `filename`, `dataPinned`, `validClaim`,
+`proofOfBurnTxid`, `claimTxid`, `fileSize`, `satsPaid` and `payoutAddress`
 (when present on the record). Internal pin-service database fields (`__v`,
-`downloadTries`, `nextRetryAt`, `endpoint`) are never shown.
+`downloadTries`, `nextRetryAt`, `endpoint`) are never shown. The command exits
+0 only when `dataPinned` is true.
+
+A 404 is explained rather than printed as a bare error. If a local receipt
+exists under `./.file-stage/receipts/<cid>.json`, the CLI reports that the
+claim was submitted and is awaiting confirmation, with the payment/claim txids.
+Otherwise it reports that the CID is unknown — or the claim has not been
+submitted/confirmed yet. With `--json`, a 404 prints
+`{"status":"not-found","cid":"...","receipt":<receipt or null>}`.
+
+Every pin command logs one line to stderr naming the resolved endpoints:
+`using pin-service <PIN_SERVICE_URL> | stager <STAGE_SERVICE_URL>` (with the
+discovered URL when discovery is used), leaving stdout clean for `--json`.
 
 #### Latest pins
 

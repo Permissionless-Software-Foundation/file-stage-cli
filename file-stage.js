@@ -48,7 +48,13 @@ const program = new Command()
 function runCommand (name, action) {
   return async (...args) => {
     try {
-      await action(...args)
+      const result = await action(...args)
+      // Commands that report a non-success state (pin-status when the data is
+      // not pinned or the CID is unknown) return false. Exit non-zero without
+      // printing a second error line.
+      if (result === false) {
+        process.exitCode = 1
+      }
     } catch (err) {
       console.error(`Error in ${name}: ${err.message}`)
       process.exitCode = 1
@@ -109,6 +115,7 @@ program.command('pin-claim-file')
   .option('-f, --filename <string>', 'File name in the files/ directory (required)')
   .option('-n, --name <string>', 'Wallet name that pays for the pin (required)')
   .option('-c, --cid <string>', 'CID of an already-staged file (skips upload)')
+  .option('--claim-wait <seconds>', 'Seconds to wait for the claim TX to confirm before giving up (default 1800, or CLAIM_CONFIRM_TIMEOUT_SECONDS)')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(runCommand('pin-claim-file', pinClaimFile.run))
 
@@ -127,7 +134,7 @@ program.command('pin-claim')
 program.command('pin-status')
   .description('Get the pin status of a CID from the pin-service.')
   .option('-c, --cid <string>', 'CID of the file to get the pin status of')
-  .option('--json', 'Output clean JSON (cid, filename, dataPinned, proofOfBurnTxid, claimTxid, size, sha256)')
+  .option('--json', 'Output clean JSON only (public record, or {status:"not-found",cid,receipt} on 404)')
   .option('--resolve-pin-service', 'Discover PIN_SERVICE_URL through the consumer gateway (overrides PIN_SERVICE_URL)')
   .action(runCommand('pin-status', pinStatus.run))
 
@@ -179,9 +186,12 @@ program.hook('preAction', async (thisCommand, actionCommand) => {
     Boolean(config.resolvePinService)
   const pinService = await pinServiceResolver.resolve({ force })
 
-  if (!config.pinServiceExplicit || force) {
-    console.log(`Pin service: ${pinService}`)
-  }
+  // One line on stderr naming the resolved endpoints, so stdout stays clean
+  // for machine-readable output (pin-status --json). Discovery updates
+  // config.pinService, so this reports the discovered URL when used.
+  console.error(
+    `using pin-service ${pinService} | stager ${config.stageService}`
+  )
 })
 
 program.parseAsync(process.argv).catch((err) => {
