@@ -21,6 +21,7 @@ import {
   describeRequestError,
   PUBLIC_PIN_SERVICE_URL
 } from '../lib/request-error.js'
+import ReceiptUtil from '../lib/receipt-util.js'
 
 // Fields worth reporting to the user. Anything else is pin-service internals.
 //
@@ -45,11 +46,15 @@ class PinStatus {
     this.axios = axios
     this.config = config
     this.publicFields = PUBLIC_FIELDS
+    this.receiptUtil = new ReceiptUtil()
 
     this.run = this.run.bind(this)
     this.getInfo = this.getInfo.bind(this)
     this.cleanRecord = this.cleanRecord.bind(this)
     this.printHuman = this.printHuman.bind(this)
+    this.reportNotFound = this.reportNotFound.bind(this)
+    this.notFoundError = this.notFoundError.bind(this)
+    this.isNotFoundError = this.isNotFoundError.bind(this)
     this.validateFlags = this.validateFlags.bind(this)
     this.requestError = this.requestError.bind(this)
   }
@@ -57,16 +62,25 @@ class PinStatus {
   async run (flags = {}) {
     this.validateFlags(flags)
 
-    const fileInfo = await this.getInfo(flags)
+    let fileInfo
+    try {
+      fileInfo = await this.getInfo(flags)
+    } catch (err) {
+      if (err && (err.notFound || this.isNotFoundError(err))) {
+        return this.reportNotFound(flags)
+      }
+      throw err
+    }
     const record = this.cleanRecord(fileInfo)
+    const receipt = this.receiptUtil.readReceipt(flags.cid)
 
     if (flags.json) {
       // Machine-readable output: JSON only, nothing else on stdout.
       console.log(JSON.stringify(record, null, 2))
-      return true
+      return record.dataPinned === true
     }
 
-    this.printHuman(record, fileInfo)
+    this.printHuman(record, fileInfo, receipt)
 
     // Check if the pin claim has expired
     if (fileInfo.expirationTime && new Date(fileInfo.expirationTime) < new Date()) {
@@ -74,7 +88,42 @@ class PinStatus {
       console.log('Renew the pin to keep the file pinned.')
     }
 
-    return true
+    return record.dataPinned === true
+  }
+
+  // Explain a 404 instead of printing a bare error. A local receipt means the
+  // claim was already submitted and is awaiting confirmation; otherwise the
+  // CID is unknown (or was never submitted).
+  reportNotFound (flags = {}) {
+    const cid = flags.cid
+    const receipt = this.receiptUtil.readReceipt(cid)
+
+    if (flags.json) {
+      console.log(
+        JSON.stringify({ status: 'not-found', cid, receipt }, null, 2)
+      )
+      return false
+    }
+
+    if (receipt) {
+      console.log(`\nNo pin record found for ${cid} yet.`)
+      console.log('The claim was submitted and is awaiting confirmation:')
+      if (receipt.filename) console.log(`  Filename:     ${receipt.filename}`)
+      if (receipt.paymentTxid) {
+        console.log(`  Payment txid: ${receipt.paymentTxid}`)
+      }
+      if (receipt.claimTxid) console.log(`  Claim txid:   ${receipt.claimTxid}`)
+      if (receipt.submitAttempts !== undefined) {
+        console.log(`  Submit tries: ${receipt.submitAttempts}`)
+      }
+      console.log(`  Re-check with: node file-stage.js pin-status -c ${cid}`)
+      return false
+    }
+
+    console.log(
+      `\nNo pin record found for ${cid}: unknown CID — or the claim has not been submitted/confirmed yet (run pin-claim-file, then re-check)`
+    )
+    return false
   }
 
   // Build a clean, public record from the pin-service response. Only fields
@@ -91,7 +140,12 @@ class PinStatus {
   }
 
   // Print the pin status in a human-friendly form, without Mongo internals.
-  printHuman (record = {}, fileInfo = {}) {
+  // When the service record lacks the txids, fall back to the local receipt.
+  printHuman (record = {}, fileInfo = {}, receipt = null) {
+    const paymentTxid =
+      record.proofOfBurnTxid || (receipt && receipt.paymentTxid) || null
+    const claimTxid = record.claimTxid || (receipt && receipt.claimTxid) || null
+
     console.log(`\nPin status for ${record.cid || fileInfo.cid}:`)
     if (record.filename) console.log(`  Filename:     ${record.filename}`)
     if (record.dataPinned !== undefined) {
@@ -109,10 +163,10 @@ class PinStatus {
     if (record.payoutAddress) {
       console.log(`  Payout:       ${record.payoutAddress}`)
     }
-    if (record.proofOfBurnTxid) {
-      console.log(`  Payment txid: ${record.proofOfBurnTxid}`)
+    if (paymentTxid) {
+      console.log(`  Payment txid: ${paymentTxid}`)
     }
-    if (record.claimTxid) console.log(`  Claim txid:   ${record.claimTxid}`)
+    if (claimTxid) console.log(`  Claim txid:   ${claimTxid}`)
     if (fileInfo.claimTime) console.log(`  Claimed at:   ${fileInfo.claimTime}`)
     if (fileInfo.expirationTime) {
       console.log(`  Expires:      ${fileInfo.expirationTime}`)
@@ -129,6 +183,9 @@ class PinStatus {
     try {
       response = await this.axios.get(url)
     } catch (err) {
+      if (this.isNotFoundError(err)) {
+        throw this.notFoundError(flags.cid)
+      }
       throw this.requestError(url, err)
     }
 
@@ -137,9 +194,7 @@ class PinStatus {
     // The pin-service returns the pin model for the CID, or an empty body if
     // the CID has never been claimed.
     if (!data || !data.cid) {
-      throw new Error(
-        `No pin record found for CID ${flags.cid}. The Pin Claim may not have been submitted or processed yet.`
-      )
+      throw this.notFoundError(flags.cid)
     }
 
     const info = data
@@ -162,6 +217,25 @@ class PinStatus {
     }
 
     return info
+  }
+
+  // Error for a CID the pin-service has no record for. Marked so run() can
+  // explain the 404 instead of printing a bare failure.
+  notFoundError (cid) {
+    const err = new Error(
+      `No pin record found for CID ${cid}. The Pin Claim may not have been submitted or processed yet.`
+    )
+    err.notFound = true
+    err.cid = cid
+    return err
+  }
+
+  // True when a request error is an HTTP 404 (no pin record for the CID).
+  isNotFoundError (err) {
+    if (!err) return false
+    if (err.notFound) return true
+    if (err.response && Number(err.response.status) === 404) return true
+    return Number(err.status) === 404
   }
 
   // Turn a failed request into an error that names the cause, PIN_SERVICE_URL,

@@ -5,6 +5,9 @@ Unit tests for pin-status command
 // Global npm libraries
 import { assert } from 'chai'
 import sinon from 'sinon'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 
 // Local libraries
 import PinStatus from '../../../src/commands/pin-status.js'
@@ -14,15 +17,19 @@ import { PUBLIC_PIN_SERVICE_URL } from '../../../src/lib/request-error.js'
 describe('#pin-status', () => {
   let uut
   let sandbox
+  let receiptsDir
 
   beforeEach(async () => {
     sandbox = sinon.createSandbox()
 
     uut = new PinStatus()
+    receiptsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-receipts-'))
+    uut.receiptUtil.receiptsDir = receiptsDir
   })
 
   afterEach(() => {
     sandbox.restore()
+    fs.rmSync(receiptsDir, { recursive: true, force: true })
   })
 
   describe('#validateFlags()', () => {
@@ -53,6 +60,7 @@ describe('#pin-status', () => {
     it('should execute the run function successfully', async () => {
       sandbox.stub(uut, 'getInfo').resolves({
         cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq',
+        dataPinned: true,
         expirationTime: new Date(Date.now() + 86400000).toISOString()
       })
 
@@ -68,6 +76,7 @@ describe('#pin-status', () => {
       const logSpy = sandbox.stub(console, 'log')
       sandbox.stub(uut, 'getInfo').resolves({
         cid: 'bafybeied3zdwdiro7fqytyha2yfband4lwcrtozmf6shynylt3kexh26dq',
+        dataPinned: true,
         expirationTime: new Date(Date.now() - 86400000).toISOString()
       })
 
@@ -179,6 +188,125 @@ describe('#pin-status', () => {
       assert.notInclude(printed, 'downloadTries')
       assert.notInclude(printed, 'nextRetryAt')
       assert.notInclude(printed, 'endpoint')
+    })
+  })
+
+  describe('#run() not-found and receipt handling', () => {
+    const CID = 'bafkreinotfoundtest0001'
+    const PAYMENT_TXID = 'be4b63156c93f58ed311d403d9f756deda9abbc81d0fef8fbe5d769538b4261c'
+    const CLAIM_TXID = 'c71e2f2cdf8658d90c61ac6183b8ffeeb359779807b317386044705d8352f0f2'
+
+    function http404 () {
+      const err = new Error('Request failed with status code 404')
+      err.response = { status: 404, data: { message: 'not found' } }
+      return err
+    }
+
+    function receiptFixture () {
+      return {
+        cid: CID,
+        filename: 'test.json',
+        paymentTxid: PAYMENT_TXID,
+        claimTxid: CLAIM_TXID,
+        submitAttempts: 2
+      }
+    }
+
+    it('should return false when the data is not pinned', async () => {
+      sandbox.stub(uut, 'getInfo').resolves({
+        cid: 'bafybeic',
+        dataPinned: false
+      })
+
+      const result = await uut.run({ cid: 'bafybeic' })
+
+      assert.isFalse(result)
+    })
+
+    it('should print not-found JSON with the local receipt on a 404', async () => {
+      sandbox.stub(uut.axios, 'get').rejects(http404())
+      uut.receiptUtil.saveReceipt(receiptFixture())
+      const logStub = sandbox.stub(console, 'log')
+
+      const result = await uut.run({ cid: CID, json: true })
+
+      assert.isFalse(result)
+      const printed = logStub.args.map(args => args.join(' ')).join('\n')
+      const parsed = JSON.parse(printed)
+      assert.deepEqual(parsed, {
+        status: 'not-found',
+        cid: CID,
+        receipt: receiptFixture()
+      })
+    })
+
+    it('should print not-found JSON with a null receipt when there is none', async () => {
+      sandbox.stub(uut.axios, 'get').rejects(http404())
+      const logStub = sandbox.stub(console, 'log')
+
+      const result = await uut.run({ cid: CID, json: true })
+
+      assert.isFalse(result)
+      const parsed = JSON.parse(
+        logStub.args.map(args => args.join(' ')).join('\n')
+      )
+      assert.deepEqual(parsed, { status: 'not-found', cid: CID, receipt: null })
+    })
+
+    it('should explain a pending claim with the receipt txids on a 404', async () => {
+      sandbox.stub(uut.axios, 'get').rejects(http404())
+      uut.receiptUtil.saveReceipt(receiptFixture())
+      const logStub = sandbox.stub(console, 'log')
+
+      const result = await uut.run({ cid: CID })
+
+      assert.isFalse(result)
+      const printed = logStub.args.map(args => args.join(' ')).join('\n')
+      assert.include(printed, 'awaiting confirmation')
+      assert.include(printed, `Payment txid: ${PAYMENT_TXID}`)
+      assert.include(printed, `Claim txid:   ${CLAIM_TXID}`)
+    })
+
+    it('should explain that a 404 CID is unknown when there is no receipt', async () => {
+      sandbox.stub(uut.axios, 'get').rejects(http404())
+      const logStub = sandbox.stub(console, 'log')
+
+      const result = await uut.run({ cid: CID })
+
+      assert.isFalse(result)
+      const printed = logStub.args.map(args => args.join(' ')).join('\n')
+      assert.include(
+        printed,
+        'unknown CID — or the claim has not been submitted/confirmed yet (run pin-claim-file, then re-check)'
+      )
+    })
+
+    it('should include receipt txids in human output when the record lacks them', async () => {
+      sandbox.stub(uut, 'getInfo').resolves({
+        cid: CID,
+        dataPinned: true
+      })
+      uut.receiptUtil.saveReceipt(receiptFixture())
+      const logStub = sandbox.stub(console, 'log')
+
+      const result = await uut.run({ cid: CID })
+
+      assert.isTrue(result)
+      const printed = logStub.args.map(args => args.join(' ')).join('\n')
+      assert.include(printed, `Payment txid: ${PAYMENT_TXID}`)
+      assert.include(printed, `Claim txid:   ${CLAIM_TXID}`)
+    })
+
+    it('should turn a 404 from axios into a notFound error in getInfo', async () => {
+      sandbox.stub(uut.axios, 'get').rejects(http404())
+
+      try {
+        await uut.getInfo({ cid: CID })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.isTrue(err.notFound)
+        assert.include(err.message, 'No pin record found')
+      }
     })
   })
 
