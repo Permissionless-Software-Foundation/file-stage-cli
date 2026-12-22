@@ -38,6 +38,10 @@ node file-stage.js pin-claim-file -f myfile.json -n myWallet
 
 `pin-claim-file` runs the full PS010 v2 loop in one command: stage → quote →
 pay BCH → claim → pin status. It prints the CID and the final pin status. The
+pre-payment claim check fails closed: if the pin-status read errors (network,
+timeout, 5xx) the CLI does NOT pay and exits non-zero. Retry once the service
+is healthy, or pass `--force-pin` to skip the check explicitly when you know
+the CID is unclaimed. The
 pin-service rejects unconfirmed Pin Claims (F3), so after broadcasting the
 claim TX the CLI retries `POST /ipfs/pin-claim` with exponential backoff (30s,
 60s, then 120s) until the claim confirms. The default wait is 1800s; override
@@ -326,6 +330,9 @@ node file-stage.js pin-claim -p <payment-txid> -t <claim-txid> \
 - `-f` filename (required)
 - `-a` BCH address that submitted the claim (required)
 - `-c` CID (required)
+- `--force-pin` skip the pre-payment claim check; only use when you know the CID
+  is unclaimed (also available on `pin-claim-file`, where the pre-payment check
+  fails closed on status-read errors)
 
 #### Upload / stage a file
 
@@ -366,7 +373,10 @@ discovered URL when discovery is used), leaving stdout clean for `--json`.
 
 ```bash
 node file-stage.js pin-latest -p 1
+node file-stage.js pin-latest -p 1 --json
 ```
+
+Human-readable list by default; `--json` prints the pin list as JSON.
 
 #### Download a pinned file
 

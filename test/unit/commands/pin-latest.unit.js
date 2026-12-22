@@ -51,6 +51,35 @@ describe('#pin-latest', () => {
         assert.include(err.message, 'positive integer')
       }
     })
+
+    it('should print the pin list as JSON with --json', async () => {
+      const pins = [
+        { cid: 'bafybeic', filename: 'a.json', dataPinned: true },
+        { cid: 'bafybeid', filename: 'b.json', dataPinned: false }
+      ]
+      sandbox.stub(uut, 'fetchPins').resolves({ pins: { pins, page: 1 } })
+      const logStub = sandbox.stub(console, 'log')
+
+      const result = await uut.run({ page: '1', json: true })
+
+      assert.equal(result, true)
+      const printed = logStub.args.map(args => args.join(' ')).join('\n')
+      const parsed = JSON.parse(printed)
+      assert.isArray(parsed)
+      assert.deepEqual(parsed, pins)
+    })
+
+    it('should keep the human output default without --json', async () => {
+      const pins = [{ cid: 'bafybeic' }]
+      sandbox.stub(uut, 'fetchPins').resolves({ pins: { pins, page: 1 } })
+      const logStub = sandbox.stub(console, 'log')
+
+      const result = await uut.run({ page: '1' })
+
+      assert.equal(result, true)
+      assert.isArray(logStub.firstCall.args[0])
+      assert.deepEqual(logStub.firstCall.args[0], pins)
+    })
   })
 
   describe('#fetchPins', () => {

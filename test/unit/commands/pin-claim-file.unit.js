@@ -380,6 +380,97 @@ describe('#pin-claim-file', () => {
       assert.equal(result.claimTxid, CLAIM_TXID)
     })
 
+    it('should fail closed before paying when the pre-pay status read returns 503', async () => {
+      const wallet = fakeWallet()
+      const walletStub = sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      const quoteStub = sandbox.stub(uut.pinServiceUtil, 'getQuote')
+      const submitStub = sandbox.stub(uut.pinServiceUtil, 'submitClaim')
+
+      const cause = new Error('Request failed with status code 503')
+      cause.response = { status: 503, data: { message: 'service unavailable' } }
+      const statusError = new Error('The pin-service request failed: 503', { cause })
+      sandbox.stub(uut.pinServiceUtil, 'getPinStatus').rejects(statusError)
+
+      try {
+        await uut.pinClaimFile({ filename: 'a.json', name: 'agent', cid: CID })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'claim check failed')
+        assert.include(err.message, '503')
+        assert.include(err.message, 'NOT paying')
+        assert.include(err.message, '--force-pin')
+      }
+
+      assert.equal(walletStub.callCount, 0)
+      assert.equal(wallet.send.callCount, 0)
+      assert.equal(quoteStub.callCount, 0)
+      assert.equal(submitStub.callCount, 0)
+    })
+
+    it('should skip the pre-pay guard when --force-pin is supplied', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+      const submitStub = sandbox
+        .stub(uut.pinServiceUtil, 'submitClaim')
+        .resolves({ success: true })
+
+      // The status endpoint is still down, but --force-pin deliberately skips
+      // the guard. The single post-submit read errors transiently (non-404)
+      // and is treated as inconclusive, so the command still succeeds.
+      const statusError = new Error('Request failed with status code 503')
+      statusError.response = { status: 503, data: { message: 'service unavailable' } }
+      const statusStub = sandbox
+        .stub(uut.pinServiceUtil, 'getPinStatus')
+        .rejects(statusError)
+      sandbox.stub(console, 'log')
+
+      const result = await uut.pinClaimFile({
+        filename: 'a.json',
+        name: 'agent',
+        cid: CID,
+        forcePin: true
+      })
+
+      // No pre-pay status read; only the post-submit verification read.
+      assert.equal(statusStub.callCount, 1)
+      assert.equal(wallet.send.callCount, 1)
+      assert.equal(submitStub.callCount, 1)
+      assert.equal(result.satsPaid, 546)
+    })
+
+    it('should proceed pre-payment on an HTTP 404 not-found status read', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+      sandbox.stub(uut.pinServiceUtil, 'submitClaim').resolves({ success: true })
+
+      const http404 = new Error('Request failed with status code 404')
+      http404.response = { status: 404, data: { message: 'not found' } }
+      const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
+      statusStub.onFirstCall().rejects(http404)
+      statusStub.onSecondCall().resolves({ cid: CID, dataPinned: true, validClaim: true })
+
+      const result = await uut.pinClaimFile({ filename: 'a.json', name: 'agent', cid: CID })
+
+      assert.equal(wallet.send.callCount, 1)
+      assert.equal(result.satsPaid, 546)
+    })
+
     it('should NOT stop before paying when the record is a rejected claim (validClaim: false)', async () => {
       const wallet = fakeWallet()
       const walletStub = sandbox
@@ -451,7 +542,7 @@ describe('#pin-claim-file', () => {
       assert.equal(result.satsPaid, 546)
     })
 
-    it('should report success when submitClaim dies after the claim was recorded', async () => {
+    it('should report success when submitClaim fails terminally after the claim was recorded', async () => {
       const wallet = fakeWallet()
       sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
       sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
@@ -464,10 +555,13 @@ describe('#pin-claim-file', () => {
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
       })
 
-      // The POST response dies, but the service recorded the claim.
+      // The POST response is a terminal rejection, but the service recorded the
+      // claim. (Transport errors now retry inside the claim-wait budget.)
+      const terminalError = new Error('claim rejected')
+      terminalError.response = { status: 400, data: { message: 'claim rejected' } }
       const submitStub = sandbox
         .stub(uut.pinServiceUtil, 'submitClaim')
-        .rejects(new Error('socket hang up'))
+        .rejects(terminalError)
 
       const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
       statusStub.onFirstCall().resolves({ cid: CID })
@@ -509,9 +603,11 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
       })
+      const submitError = new Error('claim rejected')
+      submitError.response = { status: 400, data: { message: 'claim rejected' } }
       sandbox
         .stub(uut.pinServiceUtil, 'submitClaim')
-        .rejects(new Error('socket hang up'))
+        .rejects(submitError)
 
       const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
       statusStub.onFirstCall().resolves({ cid: CID })
@@ -538,9 +634,11 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
       })
+      const submitError = new Error('claim rejected')
+      submitError.response = { status: 400, data: { message: 'claim rejected' } }
       sandbox
         .stub(uut.pinServiceUtil, 'submitClaim')
-        .rejects(new Error('socket hang up'))
+        .rejects(submitError)
 
       const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
       // Pre-payment check: nothing yet.
@@ -565,6 +663,59 @@ describe('#pin-claim-file', () => {
       assert.equal(result.claimTxid, CLAIM_TXID)
     })
 
+    it('should reject a recovered record that belongs to a different payment', async () => {
+      const OLD_PAYMENT_TXID = '11'.repeat(32)
+      const OLD_CLAIM_TXID = '22'.repeat(32)
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+      const submitError = new Error('claim rejected')
+      submitError.response = { status: 400, data: { message: 'claim rejected' } }
+      sandbox
+        .stub(uut.pinServiceUtil, 'submitClaim')
+        .rejects(submitError)
+
+      const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
+      statusStub.onFirstCall().resolves({ cid: CID })
+      // The service record belongs to a PREVIOUS run's pin of the same CID.
+      statusStub.onSecondCall().resolves({
+        cid: CID,
+        validClaim: true,
+        dataPinned: true,
+        proofOfBurnTxid: OLD_PAYMENT_TXID,
+        claimTxid: OLD_CLAIM_TXID
+      })
+
+      try {
+        await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(err.message, 'recovered record belongs to a different payment')
+        assert.include(err.message, `Payment txid: ${PAYMENT_TXID}`)
+        assert.include(err.message, `Claim txid:   ${CLAIM_TXID}`)
+        assert.include(err.message, 'do not re-run; finish with pin-claim')
+        assert.include(
+          err.message,
+          `Finish with:  node file-stage.js pin-claim -c ${CID} -p ${PAYMENT_TXID} -t ${CLAIM_TXID} -f <filename> -a <wallet address>`
+        )
+      }
+
+      // The receipt keeps THIS run's txids: it is not overwritten with the old
+      // record's txids and is not marked pinned.
+      const receipt = uut.receiptUtil.readReceipt(CID)
+      assert.equal(receipt.paymentTxid, PAYMENT_TXID)
+      assert.equal(receipt.claimTxid, CLAIM_TXID)
+      assert.notProperty(receipt, 'pinnedAt')
+    })
+
     it('should propagate the submit error when the claim is not valid server-side', async () => {
       const wallet = fakeWallet()
       sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
@@ -577,9 +728,11 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
       })
+      const submitError = new Error('claim rejected')
+      submitError.response = { status: 400, data: { message: 'claim rejected' } }
       sandbox
         .stub(uut.pinServiceUtil, 'submitClaim')
-        .rejects(new Error('socket hang up'))
+        .rejects(submitError)
 
       const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
       statusStub.onFirstCall().resolves({ cid: CID })
@@ -612,9 +765,11 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
       })
+      const submitError = new Error('claim rejected')
+      submitError.response = { status: 400, data: { message: 'claim rejected' } }
       sandbox
         .stub(uut.pinServiceUtil, 'submitClaim')
-        .rejects(new Error('socket hang up'))
+        .rejects(submitError)
 
       const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
       statusStub.onFirstCall().resolves({ cid: CID })
@@ -625,12 +780,51 @@ describe('#pin-claim-file', () => {
         assert.fail('Unexpected code path')
       } catch (err) {
         assert.include(err.message, 'do not re-run; finish with pin-claim')
-        assert.include(err.message, 'socket hang up')
+        assert.include(err.message, 'claim rejected')
         assert.include(err.message, PAYMENT_TXID)
       }
 
       // Pre-payment read plus three bounded recovery reads.
       assert.equal(statusStub.callCount, 4)
+    })
+
+    it('should verify the pin after a successful submit and fail on a 404', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+      const submitStub = sandbox
+        .stub(uut.pinServiceUtil, 'submitClaim')
+        .resolves({ success: true })
+
+      const http404 = new Error('Request failed with status code 404')
+      http404.response = { status: 404, data: { message: 'not found' } }
+      const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
+      statusStub.onFirstCall().resolves({ cid: CID })
+      statusStub.onSecondCall().rejects(http404)
+
+      try {
+        await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        assert.include(
+          err.message,
+          'service accepted the claim but recorded no pin — do not retry the payment; report to the operator'
+        )
+        assert.include(err.message, PAYMENT_TXID)
+        assert.include(err.message, CLAIM_TXID)
+      }
+
+      assert.equal(submitStub.callCount, 1)
+      assert.equal(wallet.send.callCount, 1)
+      assert.notProperty(uut.receiptUtil.readReceipt(CID), 'pinnedAt')
     })
 
     it('should report a truthful fresh-run message when claim construction has no claim txid', async () => {
@@ -916,6 +1110,61 @@ describe('#pin-claim-file', () => {
       const receipt = uut.receiptUtil.readReceipt(CID)
       assert.equal(receipt.submitAttempts, 3)
       assert.notProperty(receipt, 'pinnedAt')
+    })
+
+    it('should retry ECONNRESET then a 422 F3 rejection then succeed inside one budget', async () => {
+      const wallet = fakeWallet()
+      sandbox.stub(uut.walletUtil, 'instanceWallet').resolves(wallet)
+      sandbox.stub(uut.ipfsFileUpload, 'fileUpload').resolves({ cid: CID })
+      sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 2000,
+        satsRequired: 546
+      })
+      sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
+        createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
+      })
+
+      const transportCause = new Error('socket hang up')
+      transportCause.code = 'ECONNRESET'
+      const transportError = new Error('Could not connect: ECONNRESET', {
+        cause: transportCause
+      })
+
+      // An HTTP 422 whose body is the pin-service's F3 not-confirmed answer.
+      const f3Error = new Error('Request failed with status code 422')
+      f3Error.response = {
+        status: 422,
+        data: { details: `F3: Claim TX ${CLAIM_TXID} is not confirmed` }
+      }
+
+      const submitStub = sandbox.stub(uut.pinServiceUtil, 'submitClaim')
+      submitStub.onFirstCall().rejects(transportError)
+      submitStub.onSecondCall().rejects(f3Error)
+      submitStub.onThirdCall().resolves({ success: true })
+
+      const statusStub = sandbox.stub(uut.pinServiceUtil, 'getPinStatus')
+      statusStub.onFirstCall().resolves({ cid: CID })
+      statusStub.onSecondCall().resolves({ cid: CID, dataPinned: true, validClaim: true })
+
+      const logStub = sandbox.stub(console, 'log')
+      const result = await uut.pinClaimFile({
+        filename: 'a.json',
+        name: 'agent',
+        claimWait: '90'
+      })
+
+      assert.equal(submitStub.callCount, 3)
+      // 30s + 60s of retry backoff, then the normal post-submit status wait.
+      assert.deepEqual(
+        uut.sleep.args.map(args => args[0]),
+        [30000, 60000, 6000]
+      )
+      assert.isTrue(result.claimResult.success)
+      assert.equal(uut.receiptUtil.readReceipt(CID).submitAttempts, 3)
+      const printed = logStub.args.map(args => args.join(' ')).join('\n')
+      assert.include(printed, 'retryable error')
+      assert.include(printed, 'Claim not confirmed yet (submit attempt 2)')
     })
 
     it('should short-circuit when the claim is confirmed on the first submit', async () => {
