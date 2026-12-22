@@ -28,7 +28,11 @@ class PinLatest {
 
     const result = await this.fetchPins(page)
 
-    console.log(result.pins.pins)
+    if (flags.json) {
+      console.log(JSON.stringify(result.pins.pins, null, 2))
+    } else {
+      console.log(result.pins.pins)
+    }
 
     return true
   }

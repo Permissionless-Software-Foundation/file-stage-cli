@@ -93,9 +93,14 @@ class PinClaimFile {
     this.alreadyPinnedResult = this.alreadyPinnedResult.bind(this)
     this.hasValidClaim = this.hasValidClaim.bind(this)
     this.claimRecorded = this.claimRecorded.bind(this)
+    this.isNotFoundError = this.isNotFoundError.bind(this)
+    this.isNotFoundStatus = this.isNotFoundStatus.bind(this)
+    this.matchesRecoveredRecord = this.matchesRecoveredRecord.bind(this)
+    this.postSubmitNotRecordedMessage = this.postSubmitNotRecordedMessage.bind(this)
     this.getStatusAfterSubmitError = this.getStatusAfterSubmitError.bind(this)
     this.submitClaimWithWait = this.submitClaimWithWait.bind(this)
     this.isClaimNotConfirmedError = this.isClaimNotConfirmedError.bind(this)
+    this.isRetryableSubmitError = this.isRetryableSubmitError.bind(this)
     this.resolveClaimWaitSeconds = this.resolveClaimWaitSeconds.bind(this)
     this.recordReceipt = this.recordReceipt.bind(this)
     this.sleep = this.sleep.bind(this)
@@ -125,18 +130,24 @@ class PinClaimFile {
     // whether this content is already claimed. Checking before the upload
     // means a retry does not re-stage the file, and a valid claim means there
     // is nothing to pay for either.
+    if (flags.forcePin) {
+      console.log('--force-pin: skipping the pre-pay claim check (CID is assumed unclaimed).')
+    }
+
     let cid = flags.cid
     if (!cid) {
       const localCid = this.deriveFileCid(filename)
 
-      const localClaim = await this.findExistingClaim(localCid)
-      if (localClaim) {
-        return this.reportExistingClaim({
-          cid: localCid,
-          filename,
-          fileSizeBytes,
-          existingClaim: localClaim
-        })
+      if (!flags.forcePin) {
+        const localClaim = await this.findExistingClaim(localCid)
+        if (localClaim) {
+          return this.reportExistingClaim({
+            cid: localCid,
+            filename,
+            fileSizeBytes,
+            existingClaim: localClaim
+          })
+        }
       }
 
       // 2. Stage the file (free). The stager's CID is authoritative.
@@ -144,7 +155,7 @@ class PinClaimFile {
 
       // Re-check against the authoritative CID in case it differs from the
       // local derivation (the stager is the source of truth for the CID).
-      if (cid !== localCid) {
+      if (!flags.forcePin && cid !== localCid) {
         const stagedClaim = await this.findExistingClaim(cid)
         if (stagedClaim) {
           return this.reportExistingClaim({
@@ -158,14 +169,16 @@ class PinClaimFile {
     } else {
       // The caller supplied the CID, so there is nothing to stage. Still
       // check for an existing claim before any payment.
-      const existingClaim = await this.findExistingClaim(cid)
-      if (existingClaim) {
-        return this.reportExistingClaim({
-          cid,
-          filename,
-          fileSizeBytes,
-          existingClaim
-        })
+      if (!flags.forcePin) {
+        const existingClaim = await this.findExistingClaim(cid)
+        if (existingClaim) {
+          return this.reportExistingClaim({
+            cid,
+            filename,
+            fileSizeBytes,
+            existingClaim
+          })
+        }
       }
     }
     console.log(`CID:   ${cid}`)
@@ -265,6 +278,21 @@ class PinClaimFile {
         submitError: err
       })
 
+      // The service may hold a record for a PREVIOUS run's payment of the
+      // same CID. Only accept a recovered record that refers to a txid THIS
+      // run broadcast; otherwise reporting it would lie about the payment and
+      // overwrite this run's receipt with stale txids.
+      if (!this.matchesRecoveredRecord(recoveredStatus, paymentTxid, claimTxid)) {
+        const message = [
+          'recovered record belongs to a different payment',
+          `  Payment txid: ${paymentTxid}`,
+          `  Claim txid:   ${claimTxid}`,
+          '  do not re-run; finish with pin-claim',
+          `  Finish with:  node file-stage.js pin-claim -c ${cid} -p ${paymentTxid} -t ${claimTxid} -f <filename> -a <wallet address>`
+        ].join('\n')
+        throw new Error(message)
+      }
+
       console.log('\nclaim processed server-side (response error ignored); verify with pin-status')
       console.log(`  Original error: ${err.message}`)
       console.log(`  Payment txid:   ${recoveredStatus.proofOfBurnTxid || paymentTxid}`)
@@ -299,9 +327,11 @@ class PinClaimFile {
       }
     }
 
-    // 7. Wait for validation/pinning, then report status.
+    // 7. Wait for validation/pinning, then report status. This single
+    // post-submit status read also verifies the service actually recorded a
+    // pin after accepting the claim; a 404/not-found fails closed.
     await this.sleep(this.statusWaitMs)
-    const pinStatus = await this.reportStatus(cid)
+    const pinStatus = await this.reportStatus(cid, { paymentTxid, claimTxid })
 
     if (pinStatus && pinStatus.dataPinned === true) {
       this.recordReceipt({
@@ -492,18 +522,34 @@ class PinClaimFile {
     return lines.join('\n')
   }
 
-  // Fetch and print the pin status. A status failure is reported but does not
-  // fail the command: the payment and claim are already on-chain.
-  async reportStatus (cid) {
+  // Fetch and print the pin status. A transient status read failure is
+  // reported but does not fail the command: the payment and claim are already
+  // on-chain and the submit succeeded. A 404/not-found is different: the
+  // service accepted the claim but recorded no pin, so fail closed with the
+  // payment/claim txids instead of reporting success.
+  async reportStatus (cid, inObj = {}) {
     console.log('\nChecking pin status...')
 
     let status
     try {
       status = await this.pinServiceUtil.getPinStatus(cid)
     } catch (err) {
+      if (this.isNotFoundError(err)) {
+        throw new Error(this.postSubmitNotRecordedMessage({ ...inObj, cid }))
+      }
       console.log('Could not read the pin status yet. Check it later with:')
       console.log(`  node file-stage.js pin-status -c ${cid}`)
+      if (inObj.paymentTxid) {
+        console.log(`  Payment txid: ${inObj.paymentTxid}`)
+      }
+      if (inObj.claimTxid) {
+        console.log(`  Claim txid:   ${inObj.claimTxid}`)
+      }
       return null
+    }
+
+    if (this.isNotFoundStatus(status)) {
+      throw new Error(this.postSubmitNotRecordedMessage({ ...inObj, cid }))
     }
 
     console.log(`Pin status for ${cid}:`)
@@ -519,19 +565,117 @@ class PinClaimFile {
 
   // Return the pin record when the CID already has a valid claim, else null.
   //
-  // A status read failure must not block a legitimate new pin: the pin-service
-  // returns an error for CIDs with no record yet, which is the normal case.
+  // Fail CLOSED: a 404/not-found means no record yet (the normal case for a
+  // new pin) and is safe to treat as unclaimed. Any other read failure
+  // (network error, timeout, 5xx) is NOT proof that no claim exists — treating
+  // it as unclaimed is how an agent double-pays. Throw instead so the command
+  // exits non-zero without paying; --force-pin explicitly overrides this.
   async findExistingClaim (cid) {
     let status
     try {
       status = await this.pinServiceUtil.getPinStatus(cid)
     } catch (err) {
-      // No record yet is the normal case for a new pin (the pin-service
-      // answers 404). A real connectivity problem will surface at getQuote().
-      return null
+      if (this.isNotFoundError(err)) return null
+
+      const reason = (err && err.message) || String(err)
+      throw new Error(
+        `claim check failed (${reason}) — NOT paying. Retry, or use --force-pin to override`
+      )
+    }
+
+    if (this.isNotFoundStatus(status)) return null
+
+    if (
+      status &&
+      typeof status === 'object' &&
+      (Number(status.statusCode) >= 500 ||
+        Number(status.status) >= 500 ||
+        status.status === 'error' ||
+        Boolean(status.error))
+    ) {
+      const code = status.statusCode || status.status
+      const reason =
+        status.message ||
+        status.details ||
+        status.error ||
+        `HTTP ${code || 'server error'}`
+      throw new Error(
+        `claim check failed (${reason}) — NOT paying. Retry, or use --force-pin to override`
+      )
     }
 
     return this.hasValidClaim(status) ? status : null
+  }
+
+  // True when an error represents an HTTP 404 / no-record response from
+  // pin-status (including the wrapped request error whose axios cause carries
+  // response.status). A DNS ENOTFOUND is not a 404.
+  isNotFoundError (err) {
+    let current = err
+    for (let depth = 0; current && depth < 6; depth++) {
+      if (current.notFound === true) return true
+      if (Number(current.status) === 404) return true
+      if (Number(current.statusCode) === 404) return true
+      if (current.response) {
+        if (Number(current.response.status) === 404) return true
+        const data = current.response.data
+        if (data && typeof data === 'object') {
+          if (
+            data.status === 'not-found' ||
+            Number(data.status) === 404 ||
+            Number(data.statusCode) === 404 ||
+            data.notFound === true
+          ) {
+            return true
+          }
+        }
+      }
+
+      const message = typeof current.message === 'string' ? current.message : ''
+      if (
+        current.code !== 'ENOTFOUND' &&
+        /status code 404\b|no pin record/i.test(message)
+      ) {
+        return true
+      }
+
+      current = current.cause
+    }
+
+    return false
+  }
+
+  // True when a resolved pin-status body itself says not-found.
+  isNotFoundStatus (status) {
+    if (!status || typeof status !== 'object') return false
+    if (status.notFound === true) return true
+    if (status.status === 'not-found') return true
+    if (Number(status.status) === 404) return true
+    if (Number(status.statusCode) === 404) return true
+    return false
+  }
+
+  // A recovered record is only evidence for THIS run when it names at least
+  // one of the txids this run broadcast.
+  matchesRecoveredRecord (status, paymentTxid, claimTxid) {
+    if (!status || typeof status !== 'object') return false
+    return (
+      status.proofOfBurnTxid === paymentTxid ||
+      status.claimTxid === claimTxid
+    )
+  }
+
+  // Message for a successful submit whose post-submit pin-status read says
+  // the service recorded no pin (404 / not-found).
+  postSubmitNotRecordedMessage (inObj = {}) {
+    const { cid, paymentTxid, claimTxid } = inObj
+    const lines = [
+      'service accepted the claim but recorded no pin — do not retry the payment; report to the operator'
+    ]
+    if (cid) lines.push(`  CID: ${cid}`)
+    lines.push(`  Payment txid: ${paymentTxid || 'unknown'}`)
+    lines.push(`  Claim txid:   ${claimTxid || 'unknown'}`)
+    return lines.join('\n')
   }
 
   // Print the idempotent-success message for an already-claimed CID.
@@ -681,9 +825,56 @@ class PinClaimFile {
     return false
   }
 
+  // True when a submit error is retryable inside the claim-wait budget:
+  // F3 'not confirmed' rejections, transport failures (ECONNRESET, socket hang
+  // up, EPIPE, fetch network errors) and HTTP 5xx responses. Non-retryable 4xx
+  // (other than an F3 rejection) stay terminal and go to the recovery path.
+  isRetryableSubmitError (err) {
+    if (this.isClaimNotConfirmedError(err)) return true
+
+    const transportCodes = new Set([
+      'ECONNRESET',
+      'EPIPE',
+      'ECONNREFUSED',
+      'ETIMEDOUT',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+      'EHOSTUNREACH',
+      'ENETUNREACH'
+    ])
+
+    let current = err
+    for (let depth = 0; current && depth < 6; depth++) {
+      const code = typeof current.code === 'string' ? current.code.toUpperCase() : ''
+      if (code && transportCodes.has(code)) return true
+
+      const status = Number(
+        current.status || (current.response && current.response.status)
+      )
+      if (Number.isFinite(status) && status >= 500 && status <= 599) return true
+
+      const message = typeof current.message === 'string' ? current.message : ''
+      if (
+        /ECONNRESET|EPIPE|socket hang up|fetch failed|failed to fetch|network error|networkerror|status code 5\d\d|\b5\d{2}\b/i.test(
+          message
+        )
+      ) {
+        return true
+      }
+
+      current = current.cause
+    }
+
+    return false
+  }
+
   // POST the claim, retrying with exponential backoff while the service says
-  // the claim TX is not confirmed yet. Any other error (for example 'socket
-  // hang up') is thrown immediately for the existing recovery path.
+  // the claim TX is not confirmed yet, or while the submit dies with a
+  // retryable transport/5xx error. Non-retryable 4xx errors (other than F3
+  // 'not confirmed') are thrown immediately for the existing recovery path.
+  //
+  // The claim TX has already been broadcast before this loop starts, so a
+  // retry only re-POSTs the same paymentTxid/claimTxid; it can never double-pay.
   //
   // On timeout this throws an error marked `claimWaitTimeout` with the last
   // rejection as its cause, so the caller can fall back to the recovery path.
@@ -722,13 +913,19 @@ class PinClaimFile {
       } catch (err) {
         this.recordReceipt({ ...receipt, submitAttempts: attempt })
 
-        if (!this.isClaimNotConfirmedError(err)) {
+        if (!this.isRetryableSubmitError(err)) {
           throw err
         }
 
-        console.log(
-          `Claim not confirmed yet (submit attempt ${attempt}): ${err.message}`
-        )
+        if (this.isClaimNotConfirmedError(err)) {
+          console.log(
+            `Claim not confirmed yet (submit attempt ${attempt}): ${err.message}`
+          )
+        } else {
+          console.log(
+            `Claim submit hit a retryable error (submit attempt ${attempt}): ${err.message}`
+          )
+        }
 
         const remainingMs = timeoutMs - waitedMs
         if (remainingMs <= 0) {
