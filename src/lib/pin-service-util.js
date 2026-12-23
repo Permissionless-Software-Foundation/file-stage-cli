@@ -98,12 +98,12 @@ class PinServiceUtil {
   // The fee schedule is defined once, in the psffpp library, so the client,
   // stager and pin-service can not drift apart:
   //
-  //   requiredSats = max(metered, max(ceil(satsPerMb / 10), 546))
+  //   requiredSats = max(metered, 4000)
   //   metered      = ceil(fileSizeBytes * satsPerMb / 1000000)
   //
-  // ceil(satsPerMb / 10) is the locked 100 KB minimum charge (PS010 §3) and
-  // 546 is the BCH dust floor / minimum charge (an unpayable quote is useless).
-  // PS010 §3 is a decimal MB.
+  // 4000 is the flat minimum payment (PS010 §3, MIN_PAYMENT_SATS): it binds
+  // for every file below 701,754 bytes at 5,700 sats/MB. PS010 §3 is a decimal
+  // MB.
   async getQuote (inObj = {}) {
     const { fileSizeBytes } = inObj
 

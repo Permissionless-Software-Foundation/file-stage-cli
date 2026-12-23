@@ -66,14 +66,14 @@ There is no token burn and no USD oracle.
    (`psffpp.requiredSatsBCH`). The one canonical form is:
 
    ```
-   requiredSats = max(metered, max(ceil(satsPerMb / 10), 546))
+   requiredSats = max(metered, 4000)
    metered      = ceil(fileSizeBytes * satsPerMb / 1000000)
    ```
 
-   `ceil(satsPerMb / 10)` is the locked 100 KB minimum charge and `546` is the
-   BCH dust floor / minimum charge: a quote below the dust limit can never be
-   paid. This formula is the same one used by `pin-quote`, `pin-claim-file` and
-   the `psffpp` library — there is no second way to write it.
+   `4000` is the flat minimum payment (PS010 §3): it binds for files below
+   701,754 bytes at 5,700 sats/MB. This formula is the same one used by
+   `pin-quote`, `pin-claim-file` and the `psffpp` library — there is no second
+   way to write it.
 
 3. Send at least `requiredSats` from a BCH wallet to `address`. That transaction
    is the **payment transaction**.

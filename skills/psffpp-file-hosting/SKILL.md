@@ -36,7 +36,7 @@ node file-stage.js pin-status -c <cid> --json
 
 `pin-claim-file` on the wire (PS010 v2.0.0, BCH-only): upload → `GET /ipfs/payment-address`
 returns `{ address, satsPerMb }` → `requiredSats = max(ceil(bytes * satsPerMb / 1000000),
-max(ceil(satsPerMb / 10), 546))` → pay that many sats to the payout address → broadcast a
+4000)` → pay that many sats to the payout address → broadcast a
 Pin Claim TX whose single `OP_RETURN` is `6a04 00510000 <32-byte payment txid> <cid>
 <filename>` → `POST /ipfs/pin-claim` (the wire field is still named `proofOfBurnTxid`; the
 value is a BCH payment txid, not a token burn) → `GET /ipfs/pin-status/<cid>` →
@@ -55,7 +55,7 @@ value is a BCH payment txid, not a token burn) → `GET /ipfs/pin-status/<cid>` 
   `node file-stage.js pin-claim -c <cid> -p <payment-txid> -t <claim-txid> -f <file> -a <bitcoincash:q...>`
   A CID that already has a valid claim short-circuits before payment (`nothing was paid`),
   so a retry is safe.
-- **Budget math.** A 64 KB file quotes 546 sats (BCH dust floor); published rate is
+- **Budget math.** A 64 KB file quotes 4,000 sats (flat PS010 minimum payment); published rate is
   ~$0.01/MB/yr. `minimal-slp-wallet` auto-attaches a 2,000-sat PSF donation to every
   transaction — expect that on top of the quote.
 - **Verify, don't trust.** `pin-status --json` is machine-readable; check `dataPinned: true`. A
