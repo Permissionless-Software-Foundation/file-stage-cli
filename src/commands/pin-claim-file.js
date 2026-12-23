@@ -5,8 +5,8 @@
   Steps:
     1. Upload the file from files/ to ipfs-file-stager (unless a CID is given).
     2. GET /ipfs/payment-address  -> { address, satsPerMb }.
-    3. Compute requiredSats = max(metered, max(ceil(satsPerMb / 10), 546)),
-       where metered = ceil(fileSizeBytes * satsPerMb / 1000000).
+    3. Compute requiredSats = max(metered, 4000) (the PS010 flat minimum
+       payment), where metered = ceil(fileSizeBytes * satsPerMb / 1000000).
     4. Send that many sats from the wallet to the payout address.
     5. Build+broadcast the Pin Claim TX with the payment txid in OP_RETURN
        field 2 (the wire field is still called `proofOfBurnTxid`).

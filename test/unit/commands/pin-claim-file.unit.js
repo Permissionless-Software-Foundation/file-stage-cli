@@ -238,7 +238,7 @@ describe('#pin-claim-file', () => {
 
       const quoteStub = sandbox
         .stub(uut.pinServiceUtil, 'getQuote')
-        .resolves({ address: PAYOUT_ADDRESS, satsPerMb: 2000, satsRequired: 546 })
+        .resolves({ address: PAYOUT_ADDRESS, satsPerMb: 2000, satsRequired: 4000 })
 
       const createClaimStub = sandbox
         .stub(uut.walletUtil, 'instancePsffpp')
@@ -270,7 +270,7 @@ describe('#pin-claim-file', () => {
 
       // The payment went to the advertised address for the quoted amount.
       assert.deepEqual(wallet.send.firstCall.args[0], [
-        { address: PAYOUT_ADDRESS, amountSat: 546 }
+        { address: PAYOUT_ADDRESS, amountSat: 4000 }
       ])
 
       // The claim TX was built with the payment txid.
@@ -291,7 +291,7 @@ describe('#pin-claim-file', () => {
       assert.equal(result.cid, CID)
       assert.equal(result.paymentTxid, PAYMENT_TXID)
       assert.equal(result.claimTxid, CLAIM_TXID)
-      assert.equal(result.satsPaid, 546)
+      assert.equal(result.satsPaid, 4000)
       assert.isTrue(result.pinStatus.dataPinned)
       assert.equal(createClaimStub.callCount, 1)
     })
@@ -304,7 +304,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -326,7 +326,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
 
       try {
@@ -413,7 +413,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -443,7 +443,7 @@ describe('#pin-claim-file', () => {
       assert.equal(statusStub.callCount, 1)
       assert.equal(wallet.send.callCount, 1)
       assert.equal(submitStub.callCount, 1)
-      assert.equal(result.satsPaid, 546)
+      assert.equal(result.satsPaid, 4000)
     })
 
     it('should proceed pre-payment on an HTTP 404 not-found status read', async () => {
@@ -452,7 +452,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -468,7 +468,7 @@ describe('#pin-claim-file', () => {
       const result = await uut.pinClaimFile({ filename: 'a.json', name: 'agent', cid: CID })
 
       assert.equal(wallet.send.callCount, 1)
-      assert.equal(result.satsPaid, 546)
+      assert.equal(result.satsPaid, 4000)
     })
 
     it('should NOT stop before paying when the record is a rejected claim (validClaim: false)', async () => {
@@ -480,7 +480,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -511,7 +511,7 @@ describe('#pin-claim-file', () => {
       assert.equal(wallet.send.callCount, 1)
       assert.equal(submitStub.callCount, 1)
       assert.isNotTrue(result.alreadyPinned)
-      assert.equal(result.satsPaid, 546)
+      assert.equal(result.satsPaid, 4000)
     })
 
     it('should NOT stop pre-payment for a payment-without-claim record', async () => {
@@ -520,7 +520,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -539,7 +539,7 @@ describe('#pin-claim-file', () => {
       const result = await uut.pinClaimFile({ filename: 'a.json', name: 'agent' })
 
       assert.isNotTrue(result.alreadyPinned)
-      assert.equal(result.satsPaid, 546)
+      assert.equal(result.satsPaid, 4000)
     })
 
     it('should report success when submitClaim fails terminally after the claim was recorded', async () => {
@@ -549,7 +549,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -583,7 +583,7 @@ describe('#pin-claim-file', () => {
       assert.isTrue(result.pinStatus.validClaim)
       assert.equal(result.paymentTxid, PAYMENT_TXID)
       assert.equal(result.claimTxid, CLAIM_TXID)
-      assert.equal(result.satsPaid, 546)
+      assert.equal(result.satsPaid, 4000)
 
       // The status was already known on the first recovery read, so there was
       // no need for the post-claim wait and re-check. One backoff elapsed.
@@ -598,7 +598,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -629,7 +629,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -672,7 +672,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -723,7 +723,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -760,7 +760,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -795,7 +795,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -834,7 +834,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.pinServiceUtil, 'getPinStatus').resolves({ cid: CID })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
@@ -866,7 +866,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.pinServiceUtil, 'getPinStatus').resolves({ cid: CID })
 
@@ -899,7 +899,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.pinServiceUtil, 'getPinStatus').resolves({ cid: CID })
 
@@ -1014,7 +1014,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -1069,7 +1069,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -1119,7 +1119,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })
@@ -1174,7 +1174,7 @@ describe('#pin-claim-file', () => {
       sandbox.stub(uut.pinServiceUtil, 'getQuote').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
-        satsRequired: 546
+        satsRequired: 4000
       })
       sandbox.stub(uut.walletUtil, 'instancePsffpp').returns({
         createPinClaimBCH: sandbox.stub().resolves({ claimTxid: CLAIM_TXID })

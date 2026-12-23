@@ -108,20 +108,36 @@ describe('#pin-service-util', () => {
   })
 
   describe('#getQuote()', () => {
-    it('should apply the dust floor for a file under 100 KB', async () => {
+    it('should apply the flat 4,000-sat minimum payment for a small file', async () => {
       sandbox.stub(uut, 'getPaymentAddress').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000
       })
 
-      // 0.1 MB * 2000 sats/MB = 200 sats, below the 546-sat dust floor.
+      // 100,000 bytes (0.1 MB) * 2000 sats/MB = 200 sats, below the flat
+      // 4,000-sat minimum payment.
       const result = await uut.getQuote({ fileSizeBytes: 100000 })
 
       assert.equal(result.satsPerMb, 2000)
-      assert.equal(result.satsRequired, 546)
+      assert.equal(result.satsRequired, 4000)
     })
 
-    it('should meter files above 100 KB', async () => {
+    it('should stop applying the minimum payment at the meter crossover', async () => {
+      sandbox.stub(uut, 'getPaymentAddress').resolves({
+        address: PAYOUT_ADDRESS,
+        satsPerMb: 5700
+      })
+
+      // 700,000 bytes -> ceil(700000 * 5700 / 1e6) = 3990 sats -> 4,000 floor.
+      const below = await uut.getQuote({ fileSizeBytes: 700000 })
+      assert.equal(below.satsRequired, 4000)
+
+      // 1 MB @ 5700 sats/MB = 5700 sats, above the floor.
+      const above = await uut.getQuote({ fileSizeBytes: 1000000 })
+      assert.equal(above.satsRequired, 5700)
+    })
+
+    it('should meter files above the minimum payment floor', async () => {
       sandbox.stub(uut, 'getPaymentAddress').resolves({
         address: PAYOUT_ADDRESS,
         satsPerMb: 5000

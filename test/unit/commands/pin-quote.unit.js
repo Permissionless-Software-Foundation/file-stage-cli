@@ -70,12 +70,12 @@ describe('#pin-quote', () => {
         address: PAYOUT_ADDRESS,
         satsPerMb: 2000,
         fileSizeBytes: 100000,
-        satsRequired: 546
+        satsRequired: 4000
       })
 
       const result = await uut.run({ bytes: '100000' })
 
-      assert.equal(result.satsRequired, 546)
+      assert.equal(result.satsRequired, 4000)
       assert.equal(result.address, PAYOUT_ADDRESS)
     })
 
