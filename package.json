@@ -20,7 +20,7 @@
     "dotenv": "17.2.3",
     "form-data": "4.0.1",
     "minimal-slp-wallet": "7.1.7",
-    "psffpp": "1.6.0"
+    "psffpp": "1.7.0"
   },
   "devDependencies": {
     "c8": "10.1.2",
