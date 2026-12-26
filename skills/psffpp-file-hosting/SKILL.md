@@ -14,7 +14,7 @@ CID is content-addressed, the claim is on-chain, and anyone can verify the bytes
 - **Install:** `git clone <repo> && cd file-stage-cli && npm install && cp .env.example .env`
   (the example `.env` is already pointed at the public Cash Stack endpoints:
   `free-bch.fullstack.cash` wallet/pin-service, `file-stage.fullstack.cash` stager)
-- **Full walkthrough:** https://psffpp.com/docs/agent-quickstart
+- **Full walkthrough:** https://psffpp.com/docs/for-devs-and-agents/agent-quickstart
 
 ## The loop
 
